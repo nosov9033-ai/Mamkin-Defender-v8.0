@@ -9,6 +9,7 @@
 #include <softpub.h>
 #include <string>
 #include <vector>
+#include <array>
 #include <unordered_set>
 #include <fstream>
 #include <filesystem>
@@ -83,7 +84,7 @@ void show_splash_screen(HINSTANCE hInst) {
     ShowWindow(hSplash, SW_SHOW);
     UpdateWindow(hSplash);
 
-    const wchar_t* stages[] = {
+    const std::vector<std::wstring> stages = {
         L"Инициализация ядра ThreatSense v8.0...",
         L"Загрузка сигнатурной базы SHA-256...",
         L"Подключение модуля проверки цифровых подписей...",
@@ -102,8 +103,8 @@ void show_splash_screen(HINSTANCE hInst) {
         TextOutW(hdc, 35, 20, L"MAMKIN DEFENDER v8.0", 20);
 
         SetTextColor(hdc, RGB(140, 230, 205)); SelectObject(hdc, fSm);
-        const wchar_t* msg = stages[step / 26];
-        TextOutW(hdc, 35, 115, msg, (int)wcslen(msg));
+        const std::wstring& msg = stages[step / 26];
+        TextOutW(hdc, 35, 115, msg.c_str(), (int)msg.size());
         ReleaseDC(hSplash, hdc);
         Sleep(45);
     }
@@ -192,11 +193,11 @@ std::string sha256_file(const fs::path& p) {
     HCRYPTPROV prov = 0; HCRYPTHASH hash = 0;
     if (!CryptAcquireContext(&prov, 0, 0, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) return "";
     if (!CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash)) { CryptReleaseContext(prov, 0); return ""; }
-    char buf[32768];
-    while (f.read(buf, sizeof(buf)) || f.gcount() > 0)
-        CryptHashData(hash, (BYTE*)buf, (DWORD)f.gcount(), 0);
-    BYTE raw[32]; DWORD len = 32; std::string out;
-    if (CryptGetHashParam(hash, HP_HASHVAL, raw, &len, 0)) {
+    std::vector<char> buf(32768);
+    while (f.read(buf.data(), buf.size()) || f.gcount() > 0)
+        CryptHashData(hash, reinterpret_cast<BYTE*>(buf.data()), (DWORD)f.gcount(), 0);
+    std::array<BYTE, 32> raw = { 0 }; DWORD len = 32; std::string out;
+    if (CryptGetHashParam(hash, HP_HASHVAL, raw.data(), &len, 0)) {
         const char hex[] = "0123456789abcdef";
         for (DWORD i = 0; i < len; ++i) { out += hex[raw[i] >> 4]; out += hex[raw[i] & 15]; }
     }
@@ -224,9 +225,9 @@ Verdict analyze_deep(const fs::path& p, bool fastMode) {
             if (*reinterpret_cast<uint32_t*>(hdr.data() + dos->e_lfanew) == IMAGE_NT_SIGNATURE) {
                 isPE = true;
                 auto* fh = reinterpret_cast<IMAGE_FILE_HEADER*>(hdr.data() + dos->e_lfanew + 4);
-                size_t secOff = dos->e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + fh->SizeOfOptionalHeader;
-                uint64_t maxEnd = 0;
-                for (WORD i = 0; i < fh->NumberOfSections; ++i) {
+size_t secOff = dos->e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + fh->SizeOfOptionalHeader;
+uint64_t maxEnd = 0;
+for (WORD i = 0; i < fh->NumberOfSections; ++i) {
 if (secOff + (i + 1) * sizeof(IMAGE_SECTION_HEADER) <= hdr.size()) {
 auto* sec = reinterpret_cast<IMAGE_SECTION_HEADER*>(hdr.data() + secOff + i * sizeof(IMAGE_SECTION_HEADER));
 uint64_t end = (uint64_t)sec->PointerToRawData + (uint64_t)sec->SizeOfRawData;
@@ -237,7 +238,7 @@ if (maxEnd > 0 && fileSize > maxEnd + 65536) { hasOverlay = true; res.score += 5
 }
 }
 }
-uint64_t freq[256] = { 0 };
+std::array<uint64_t, 256> freq = { 0 };
 std::vector hit(g_rules.size(), false);
 std::wstring tag = L"Suspicious";
 int maxSc = 0;
@@ -362,7 +363,7 @@ hBtnFull = CreateWindowW(L"BUTTON", L"Экран [F11]", WS_VISIBLE | WS_CHILD, 
 hCur = CreateWindowW(L"STATIC", L"Выберите тип проверки или нажмите F11 для полноэкранного режима.", WS_VISIBLE | WS_CHILD | SS_PATHELLIPSIS, 20, 202, 760, 20, hwnd, (HMENU)ID_CURFILE, 0, 0);
 hProg = CreateWindowW(PROGRESS_CLASSW, 0, WS_VISIBLE | WS_CHILD | PBS_MARQUEE, 20, 228, 760, 14, hwnd, (HMENU)ID_PROGRESS, 0, 0);
 hList = CreateWindowW(L"LISTBOX", 0, WS_VISIBLE | WS_CHILD | WS_BORDER | WS_VSCROLL | WS_HSCROLL, 20, 254, 760, 230, hwnd, (HMENU)ID_LIST, 0, 0);
-HWND ctrls[] = { hStat, hBtnFast, hBtnDeep, hBtnFld, hBtnFil, hBtnStp, hBtnQrn, hBtnFull, hCur, hList };
+std::vector ctrls = { hStat, hBtnFast, hBtnDeep, hBtnFld, hBtnFil, hBtnStp, hBtnQrn, hBtnFull, hCur, hList };
 for (HWND c : ctrls) SendMessageW(c, WM_SETFONT, (WPARAM)hFntBold, 1);
 log_msg(L"Система загружена. Доступны Быстрая, Глубокая и Выборочная проверки.");
 } else if (m == WM_SIZE) {
