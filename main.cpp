@@ -227,3 +227,235 @@ Verdict analyze_deep(const fs::path& p, bool fastMode) {
                 size_t secOff = dos->e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + fh->SizeOfOptionalHeader;
                 uint64_t maxEnd = 0;
                 for (WORD i = 0; i < fh->NumberOfSections; ++i) {
+if (secOff + (i + 1) * sizeof(IMAGE_SECTION_HEADER) <= hdr.size()) {
+auto* sec = reinterpret_cast<IMAGE_SECTION_HEADER*>(hdr.data() + secOff + i * sizeof(IMAGE_SECTION_HEADER));
+uint64_t end = (uint64_t)sec->PointerToRawData + (uint64_t)sec->SizeOfRawData;
+if (end > maxEnd) maxEnd = end;
+}
+}
+if (maxEnd > 0 && fileSize > maxEnd + 65536) { hasOverlay = true; res.score += 50; }
+}
+}
+}
+uint64_t freq[256] = { 0 };
+std::vector hit(g_rules.size(), false);
+std::wstring tag = L"Suspicious";
+int maxSc = 0;
+std::string overlap;
+std::vector buf(262144);
+while (f.read(buf.data(), buf.size()) || f.gcount() > 0) {
+size_t got = (size_t)f.gcount();
+for (size_t i = 0; i < got; ++i) freq[(unsigned char)buf[i]]++;
+std::string win = overlap; win.append(buf.data(), got);
+for (size_t r = 0; r < g_rules.size(); ++r) {
+if (!hit[r] && win.find(g_rules[r].pat) != std::string::npos) {
+hit[r] = true; res.score += g_rules[r].score;
+if (g_rules[r].score > maxSc) { maxSc = g_rules[r].score; tag = g_rules[r].tag; }
+}
+}
+overlap = (win.size() > 128) ? win.substr(win.size() - 128) : win;
+}
+double ent = 0.0;
+for (int i = 0; i < 256; ++i)
+if (freq[i] > 0) { double pr = (double)freq[i] / (double)fileSize; ent -= pr * std::log2(pr); }
+if (isPE && ent > 7.1) { res.score += 45; if (maxSc < 45) tag = L"Packed.Cryptor"; }
+if (res.score >= 80) {
+res.bad = true;
+res.name = (hasOverlay && isPE) ? (L"Win64/Packed." + tag + L".Gen") : (isPE ? (L"Win32/Heuristic." + tag) : (L"Script/Trojan." + tag));
+}
+return res;
+}
+void log_msg(const std::wstring& s) {
+int i = (int)SendMessageW(hList, LB_ADDSTRING, 0, (LPARAM)s.c_str());
+SendMessageW(hList, LB_SETTOPINDEX, i, 0);
+}
+void worker(ScanMode mode, fs::path customTarget) {
+g_threats.clear();
+size_t cnt = 0, skippedSigned = 0;
+std::error_code ec;
+auto check = [&](const fs::path& p) {
+if (g_stop) return;
+if (fs::equivalent(p, g_selfExe, ec) || p.parent_path() == g_quarDir) return;
+cnt++;
+PostMessageW(hWndMain, WM_UPD, cnt, (LPARAM)new std::wstring(L"Проверка [" + std::to_wstring(cnt) + L"]: " + p.filename().wstring()));
+std::string h = sha256_file(p);
+if (!h.empty() && g_db.count(h)) {
+g_threats.push_back(p);
+PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[Сигнатура SHA-256] " + p.wstring()));
+return;
+}
+std::wstring ext = p.extension().wstring();
+if ((ext == L".exe" || ext == L".dll" || ext == L".sys") && is_digitally_signed(p)) {
+skippedSigned++;
+return;
+}
+Verdict v = analyze_deep(p, mode == MODE_FAST);
+if (v.bad) {
+g_threats.push_back(p);
+PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[" + v.name + L" | Риск: " + std::to_wstring(v.score) + L"] " + p.wstring()));
+}
+};
+auto scan_dir = [&](const fs::path& dir) {
+if (!fs::exists(dir, ec)) return;
+for (const auto& e : fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec)) {
+if (g_stop) break;
+if (e.is_regular_file(ec)) check(e.path());
+}
+};
+if (mode == MODE_FAST) {
+const wchar_t* up = _wgetenv(L"USERPROFILE");
+fs::path userDir = up ? fs::path(up) : fs::path(L"C:\");
+scan_dir(userDir / L"Downloads");
+scan_dir(userDir / L"Desktop");
+scan_dir(fs::temp_directory_path(ec));
+} else if (mode == MODE_DEEP) {
+for (wchar_t drv = L'C'; drv <= L'Z'; ++drv) {
+if (g_stop) break;
+std::wstring root = std::wstring(1, drv) + L":\";
+UINT type = GetDriveTypeW(root.c_str());
+if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE) {
+PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[Глубокая проверка] Сканирование диска " + root));
+scan_dir(root);
+}
+}
+} else if (mode == MODE_CUSTOM_DIR) {
+scan_dir(customTarget);
+} else if (mode == MODE_CUSTOM_FILE) {
+check(customTarget);
+}
+if (skippedSigned > 0)
+PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[Белый список] Проверено доверенных подписанных файлов: " + std::to_wstring(skippedSigned)));
+PostMessageW(hWndMain, WM_DONE, cnt, g_threats.size());
+}
+void start_scan(ScanMode mode, const fs::path& target = fs::path()) {
+if (g_busy) return;
+g_busy = true; g_stop = false;
+EnableWindow(hBtnFast, FALSE); EnableWindow(hBtnDeep, FALSE);
+EnableWindow(hBtnFld, FALSE); EnableWindow(hBtnFil, FALSE);
+EnableWindow(hBtnQrn, FALSE); EnableWindow(hBtnStp, TRUE);
+SendMessageW(hList, LB_RESETCONTENT, 0, 0);
+if (mode == MODE_FAST) log_msg(L"Запуск БЫСТРОЙ проверки (Загрузки, Рабочий стол, Temp)...");
+else if (mode == MODE_DEEP) log_msg(L"Запуск ГЛУБОКОЙ проверки всех дисков системы...");
+else log_msg(L"Выборочная проверка: " + target.wstring());
+SetWindowTextW(hStat, L"Статус: Выполняется сканирование...");
+SendMessageW(hProg, PBM_SETMARQUEE, TRUE, 25);
+std::thread(worker, mode, target).detach();
+}
+LRESULT CALLBACK WndProc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
+if (m == WM_CREATE) {
+hBrHead = CreateSolidBrush(RGB(13, 115, 102));
+hBrBg = CreateSolidBrush(RGB(24, 28, 32));
+hBrList = CreateSolidBrush(RGB(32, 37, 43));
+hFntTitle = CreateFontW(23, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+hFntSub = CreateFontW(14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+hFntBold = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+hFntNorm = CreateFontW(15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+std::wstring st = L"Защита активна  |  ThreatSense v8.0  |  База: " + std::to_wstring(g_db.size()) + L" + Белый список подписей";
+hStat = CreateWindowW(L"STATIC", st.c_str(), WS_VISIBLE | WS_CHILD, 20, 76, 760, 22, hwnd, (HMENU)ID_STATUS, 0, 0);
+hBtnFast = CreateWindowW(L"BUTTON", L"Быстрая проверка", WS_VISIBLE | WS_CHILD, 20, 108, 240, 36, hwnd, (HMENU)ID_BTN_FAST, 0, 0);
+hBtnDeep = CreateWindowW(L"BUTTON", L"Глубокая проверка (Все диски)", WS_VISIBLE | WS_CHILD, 268, 108, 250, 36, hwnd, (HMENU)ID_BTN_DEEP, 0, 0);
+hBtnFld  = CreateWindowW(L"BUTTON", L"Выбрать папку...", WS_VISIBLE | WS_CHILD, 526, 108, 254, 36, hwnd, (HMENU)ID_BTN_FOLDER, 0, 0);
+hBtnFil  = CreateWindowW(L"BUTTON", L"Проверить файл...", WS_VISIBLE | WS_CHILD, 20, 152, 184, 36, hwnd, (HMENU)ID_BTN_FILE, 0, 0);
+hBtnStp  = CreateWindowW(L"BUTTON", L"Остановить", WS_VISIBLE | WS_CHILD | WS_DISABLED, 212, 152, 184, 36, hwnd, (HMENU)ID_BTN_STOP, 0, 0);
+hBtnQrn  = CreateWindowW(L"BUTTON", L"В карантин", WS_VISIBLE | WS_CHILD | WS_DISABLED, 404, 152, 184, 36, hwnd, (HMENU)ID_BTN_QUAR, 0, 0);
+hBtnFull = CreateWindowW(L"BUTTON", L"Экран [F11]", WS_VISIBLE | WS_CHILD, 596, 152, 184, 36, hwnd, (HMENU)ID_BTN_FULL, 0, 0);
+hCur = CreateWindowW(L"STATIC", L"Выберите тип проверки или нажмите F11 для полноэкранного режима.", WS_VISIBLE | WS_CHILD | SS_PATHELLIPSIS, 20, 202, 760, 20, hwnd, (HMENU)ID_CURFILE, 0, 0);
+hProg = CreateWindowW(PROGRESS_CLASSW, 0, WS_VISIBLE | WS_CHILD | PBS_MARQUEE, 20, 228, 760, 14, hwnd, (HMENU)ID_PROGRESS, 0, 0);
+hList = CreateWindowW(L"LISTBOX", 0, WS_VISIBLE | WS_CHILD | WS_BORDER | WS_VSCROLL | WS_HSCROLL, 20, 254, 760, 230, hwnd, (HMENU)ID_LIST, 0, 0);
+HWND ctrls[] = { hStat, hBtnFast, hBtnDeep, hBtnFld, hBtnFil, hBtnStp, hBtnQrn, hBtnFull, hCur, hList };
+for (HWND c : ctrls) SendMessageW(c, WM_SETFONT, (WPARAM)hFntBold, 1);
+log_msg(L"Система загружена. Доступны Быстрая, Глубокая и Выборочная проверки.");
+} else if (m == WM_SIZE) {
+RECT rc; GetClientRect(hwnd, &rc);
+layout_controls(rc.right, rc.bottom);
+InvalidateRect(hwnd, NULL, FALSE);
+} else if (m == WM_PAINT) {
+PAINTSTRUCT ps; HDC hdc = BeginPaint(hwnd, &ps);
+RECT rcClient; GetClientRect(hwnd, &rcClient);
+RECT rcHead = { 0, 0, rcClient.right, 64 }; FillRect(hdc, &rcHead, hBrHead);
+SetBkMode(hdc, TRANSPARENT);
+SetTextColor(hdc, RGB(255, 255, 255)); SelectObject(hdc, hFntTitle);
+TextOutW(hdc, 20, 12, L"MAMKIN DEFENDER  |  Cyber Security Suite v8.0", 45);
+SetTextColor(hdc, RGB(180, 235, 225)); SelectObject(hdc, hFntSub);
+TextOutW(hdc, 20, 40, L"Быстрое и глубокое сканирование • ThreatSense PE-анализ • Белый список подписей", 79);
+EndPaint(hwnd, &ps);
+} else if (m == WM_CTLCOLORSTATIC) {
+SetBkColor((HDC)wp, RGB(24, 28, 32)); SetTextColor((HDC)wp, RGB(225, 232, 238));
+return (INT_PTR)hBrBg;
+} else if (m == WM_CTLCOLORLISTBOX) {
+SetBkColor((HDC)wp, RGB(32, 37, 43)); SetTextColor((HDC)wp, RGB(110, 235, 195));
+return (INT_PTR)hBrList;
+} else if (m == WM_COMMAND) {
+int id = LOWORD(wp);
+if (id == ID_BTN_FULL) toggle_fullscreen(hwnd);
+else if (id == ID_BTN_FAST) start_scan(MODE_FAST);
+else if (id == ID_BTN_DEEP) start_scan(MODE_DEEP);
+else if (id == ID_BTN_FOLDER && !g_busy) {
+fs::path p = modern_pick_dialog(hwnd, true);
+if (!p.empty()) start_scan(MODE_CUSTOM_DIR, p);
+} else if (id == ID_BTN_FILE && !g_busy) {
+fs::path p = modern_pick_dialog(hwnd, false);
+if (!p.empty()) start_scan(MODE_CUSTOM_FILE, p);
+} else if (id == ID_BTN_STOP && g_busy) {
+g_stop = true;
+} else if (id == ID_BTN_QUAR && !g_threats.empty()) {
+std::wstring ask = L"Переместить найденные угрозы (" + std::to_wstring(g_threats.size()) + L" шт.) в карантин?";
+if (MessageBoxW(hwnd, ask.c_str(), L"Подтверждение карантина", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+std::error_code ec; fs::create_directories(g_quarDir, ec);
+for (const auto& t : g_threats) {
+fs::path dest = g_quarDir / (t.filename().wstring() + L".quar");
+if (MoveFileExW(t.c_str(), dest.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_REPLACE_EXISTING))
+log_msg(L"[КАРАНТИН] Изолирован: " + t.filename().wstring());
+else
+log_msg(L"[ОШИБКА] Нет доступа: " + t.filename().wstring());
+}
+g_threats.clear(); EnableWindow(hBtnQrn, FALSE);
+ShellExecuteW(NULL, L"open", g_quarDir.c_str(), NULL, NULL, SW_SHOWDEFAULT);
+}
+}
+SetFocus(hwnd);
+} else if (m == WM_UPD) {
+auto* s = (std::wstring*)lp; SetWindowTextW(hCur, s->c_str()); delete s;
+} else if (m == WM_ALERT) {
+auto* s = (std::wstring*)lp; log_msg(*s); delete s;
+} else if (m == WM_DONE) {
+g_busy = false;
+SendMessageW(hProg, PBM_SETMARQUEE, FALSE, 0); SendMessageW(hProg, PBM_SETPOS, 0, 0);
+EnableWindow(hBtnFast, TRUE); EnableWindow(hBtnDeep, TRUE);
+EnableWindow(hBtnFld, TRUE); EnableWindow(hBtnFil, TRUE); EnableWindow(hBtnStp, FALSE);
+if (!g_threats.empty()) EnableWindow(hBtnQrn, TRUE);
+std::wstring sum = L"Проверка завершена. Объектов: " + std::to_wstring(wp) + L" | Угроз: " + std::to_wstring(lp);
+SetWindowTextW(hStat, sum.c_str()); SetWindowTextW(hCur, L"Сканирование завершено.");
+log_msg(sum);
+if (lp > 0) MessageBoxW(hwnd, L"Обнаружены угрозы! Нажмите «В карантин».", L"ThreatSense Alert", MB_OK | MB_ICONWARNING);
+} else if (m == WM_DESTROY) {
+PostQuitMessage(0);
+} else return DefWindowProcW(hwnd, m, wp, lp);
+return 0;
+}
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int show) {
+CoInitializeEx(0, COINIT_APARTMENTTHREADED);
+INITCOMMONCONTROLSEX ic = { sizeof(ic), ICC_PROGRESS_CLASS }; InitCommonControlsEx(&ic);
+show_splash_screen(hInst);
+wchar_t exePath[MAX_PATH]; GetModuleFileNameW(NULL, exePath, MAX_PATH);
+g_selfExe = exePath;
+g_quarDir = g_selfExe.parent_path() / "Quarantine";
+g_db.insert("275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f");
+std::ifstream dbFile("bases.db"); std::string line;
+while (std::getline(dbFile, line)) if (line.size() == 64) g_db.insert(line);
+WNDCLASSW wc = { 0, WndProc, 0, 0, hInst, LoadIcon(0, IDI_SHIELD), LoadCursor(0, IDC_ARROW), CreateSolidBrush(RGB(24, 28, 32)), 0, L"MDGUI8" };
+RegisterClassW(&wc);
+hWndMain = CreateWindowW(L"MDGUI8", L"Mamkin Defender v8.0 — Cyber Security Suite", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 820, 540, 0, 0, hInst, 0);
+ShowWindow(hWndMain, show);
+MSG msg;
+while (GetMessageW(&msg, 0, 0, 0)) {
+if (msg.message == WM_KEYDOWN && msg.wParam == VK_F11) {
+toggle_fullscreen(hWndMain);
+continue;
+}
+TranslateMessage(&msg);
+DispatchMessageW(&msg);
+}
+CoUninitialize();
+return 0;
+}
