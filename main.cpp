@@ -45,17 +45,29 @@ fs::path g_selfExe, g_quarDir;
 bool g_isFullscreen = false;
 WINDOWPLACEMENT g_wpPrev = { sizeof(g_wpPrev) };
 
+const char SLASH_A = 92;
+const wchar_t SLASH_W = 92;
+
 const std::vector<Rule> g_rules = {
-    {"CreateRemoteThread", 60, L"ProcessInjection"}, {"WriteProcessMemory", 50, L"MemoryPatch"},
-    {"VirtualAllocEx", 45, L"RemoteAlloc"}, {"NtUnmapViewOfSection", 70, L"ProcessHollowing"},
-    {"SetWindowsHookEx", 55, L"Keylogger"}, {"GetAsyncKeyState", 35, L"KeySpy"},
-    {"URLDownloadToFile", 50, L"Downloader"}, {"WinHttpOpen", 25, L"NetAgent"},
-    {"ShellExecute", 25, L"ExecLauncher"}, {"CreateProcess", 20, L"ProcSpawn"},
-    {"RegSetValueEx", 30, L"RegistryMod"}, {"CurrentVersion\\Run", 55, L"Persistence"},
-    {"IsDebuggerPresent", 30, L"AntiDebug"}, {"vssadmin", 65, L"ShadowDelete"},
-    {"powershell", 35, L"ScriptHost"}, {"PyInstaller", 45, L"PackedPython"},
-    {"MEI\014\013\012\013\012", 55, L"PyInstallerOverlay"}, {"UPX0", 45, L"UPXPacked"},
-    {"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR", 100, L"EICAR-Test-File"}
+    {"CreateRemoteThread", 60, L"ProcessInjection"},
+    {"WriteProcessMemory", 50, L"MemoryPatch"},
+    {"VirtualAllocEx", 45, L"RemoteAlloc"},
+    {"NtUnmapViewOfSection", 70, L"ProcessHollowing"},
+    {"SetWindowsHookEx", 55, L"Keylogger"},
+    {"GetAsyncKeyState", 35, L"KeySpy"},
+    {"URLDownloadToFile", 50, L"Downloader"},
+    {"WinHttpOpen", 25, L"NetAgent"},
+    {"ShellExecute", 25, L"ExecLauncher"},
+    {"CreateProcess", 20, L"ProcSpawn"},
+    {"RegSetValueEx", 30, L"RegistryMod"},
+    {std::string("CurrentVersion") + SLASH_A + "Run", 55, L"Persistence"},
+    {"IsDebuggerPresent", 30, L"AntiDebug"},
+    {"vssadmin", 65, L"ShadowDelete"},
+    {"powershell", 35, L"ScriptHost"},
+    {"PyInstaller", 45, L"PackedPython"},
+    {"MEI\014\013\012\013\012", 55, L"PyInstallerOverlay"},
+    {"UPX0", 45, L"UPXPacked"},
+    {std::string("X5O!P%@AP[4") + SLASH_A + "PZX54(P^)7CC)7}$EICAR", 100, L"EICAR-Test-File"}
 };
 
 void show_splash_screen(HINSTANCE hInst) {
@@ -216,9 +228,8 @@ Verdict analyze_deep(const fs::path& p, bool fastMode) {
                 isPE = true;
                 auto* fh = reinterpret_cast<IMAGE_FILE_HEADER*>(hdr.data() + dos->e_lfanew + 4);
                 size_t secOff = dos->e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + fh->SizeOfOptionalHeader;
-                uint64_t maxEnd = 0;
-                for (WORD i = 0; i < fh->NumberOfSections; ++i) {
-Используйте код с осторожностью.
+uint64_t maxEnd = 0;
+for (WORD i = 0; i < fh->NumberOfSections; ++i) {
 if (secOff + (i + 1) * sizeof(IMAGE_SECTION_HEADER) <= hdr.size()) {
 auto* sec = reinterpret_cast<IMAGE_SECTION_HEADER*>(hdr.data() + secOff + i * sizeof(IMAGE_SECTION_HEADER));
 uint64_t end = (uint64_t)sec->PointerToRawData + (uint64_t)sec->SizeOfRawData;
@@ -296,14 +307,14 @@ if (e.is_regular_file(ec)) check(e.path());
 };
 if (mode == MODE_FAST) {
 const wchar_t* up = _wgetenv(L"USERPROFILE");
-fs::path userDir = up ? fs::path(up) : fs::path(L"C:" L"\");
+fs::path userDir = up ? fs::path(up) : fs::path(std::wstring(L"C:") + SLASH_W);
 scan_dir(userDir / L"Downloads");
 scan_dir(userDir / L"Desktop");
 scan_dir(fs::temp_directory_path(ec));
 } else if (mode == MODE_DEEP) {
 for (wchar_t drv = L'C'; drv <= L'Z'; ++drv) {
 if (g_stop) break;
-std::wstring root = std::wstring(1, drv) + L":" + L"\";
+std::wstring root = std::wstring(1, drv) + L":" + SLASH_W;
 UINT type = GetDriveTypeW(root.c_str());
 if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE) {
 PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[Глубокая проверка] Сканирование диска " + root));
