@@ -6,7 +6,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Compile C++ GUI
-        run: g++ -std=c++17 -O2 -mwindows -municode main.cpp -o Mamkin-Defender-v6.exe -ladvapi32 -lshell32 -lole32 -lcomctl32 -lgdi32 -static
+        run: g++ -std=c++17 -O2 -mwindows -municode main.cpp -o Mamkin-Defender-v6.exe -ladvapi32 -lshell32 -lole32 -luuid -lcomctl32 -lgdi32 -static
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
