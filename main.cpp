@@ -6,10 +6,38 @@
 #include <cstdlib>
 #include <windows.h>
 #include <wincrypt.h>
+#include <shlobj.h>
 
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
 
 namespace fs = std::filesystem;
+
+std::string wide_to_utf8(const std::wstring& wstr) {
+    if (wstr.empty()) return "";
+    int size = WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string res(size - 1, 0);
+    WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), -1, &res[0], size, nullptr, nullptr);
+    return res;
+}
+
+fs::path select_folder_dialog() {
+    BROWSEINFOW bi = { 0 };
+    bi.lpszTitle = L"Mamkin Defender — Выберите папку или диск для проверки:";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON;
+
+    LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
+    if (pidl != nullptr) {
+        wchar_t path[MAX_PATH];
+        if (SHGetPathFromIDListW(pidl, path)) {
+            CoTaskMemFree(pidl);
+            return fs::path(path);
+        }
+        CoTaskMemFree(pidl);
+    }
+    return fs::path();
+}
 
 std::string calc_sha256(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
@@ -58,41 +86,62 @@ void move_to_quarantine(const fs::path& target) {
     fs::path qdir = "Quarantine";
     std::error_code ec;
     fs::create_directories(qdir, ec);
-    fs::path dest = qdir / (target.filename().string() + ".quar");
+    fs::path dest = qdir / (target.filename().wstring() + L".quar");
     fs::rename(target, dest, ec);
     if (!ec) {
-        std::cout << "  -> Перемещен в карантин: " << dest.string() << "\n";
+        std::cout << "   [+] Объект изолирован в карантин.\n";
     } else {
-        std::cout << "  -> Ошибка доступа при переносе в карантин.\n";
+        std::cout << "   [!] Ошибка доступа при перемещении.\n";
     }
 }
 
-void scan_path(const fs::path& root, const std::unordered_set<std::string>& db) {
-    if (!fs::exists(root)) {
-        std::cout << "\n[!] Указанный путь не существует.\n";
+void draw_header(HANDLE hConsole, size_t db_count) {
+    system("cls");
+    SetConsoleTextAttribute(hConsole, 10);
+    std::cout << " +---------------------------------------------------------------------------+\n";
+    std::cout << " |  [ + ]  MAMKIN DEFENDER  |  ANTIVIRUS SCANNER v3.0                        |\n";
+    std::cout << " +---------------------------------------------------------------------------+\n";
+    SetConsoleTextAttribute(hConsole, 7);
+    std::cout << " |  Статус сканера : ГОТОВ К РАБОТЕ     |  Вирусная база : " << db_count << " записей         |\n";
+    std::cout << " |  Модуль защиты  : SpIDer File Check  |  Карантин      : ./Quarantine      |\n";
+    std::cout << " +---------------------------------------------------------------------------+\n\n";
+}
+
+void scan_path(const fs::path& root, const std::unordered_set<std::string>& db, HANDLE hConsole) {
+    if (root.empty() || !fs::exists(root)) {
+        SetConsoleTextAttribute(hConsole, 14);
+        std::cout << " [!] Выбор отменен или папка недоступна.\n";
+        SetConsoleTextAttribute(hConsole, 7);
         return;
     }
 
     size_t total = 0;
     size_t detected = 0;
 
-    std::cout << "\nСканирование: " << root.string() << "\n\n";
+    SetConsoleTextAttribute(hConsole, 10);
+    std::cout << " [>] Сканирование объекта: ";
+    SetConsoleTextAttribute(hConsole, 7);
+    std::cout << wide_to_utf8(root.wstring()) << "\n\n";
 
     for (const auto& entry : fs::recursive_directory_iterator(
              root, fs::directory_options::skip_permission_denied)) {
         if (!entry.is_regular_file()) continue;
 
         total++;
-        std::string fname = entry.path().filename().string();
-        if (fname.size() > 45) fname = fname.substr(0, 42) + "...";
-        std::cout << "\rПроверка [" << total << "]: " << fname << "                    " << std::flush;
+        std::string fname = wide_to_utf8(entry.path().filename().wstring());
+        if (fname.size() > 48) fname = fname.substr(0, 45) + "...";
+        std::cout << "\r Проверка [" << total << "]: " << fname << "                      " << std::flush;
 
         std::string h = calc_sha256(entry.path());
         if (!h.empty() && db.count(h)) {
             detected++;
-            std::cout << "\r[НАЙДЕНА УГРОЗА] " << entry.path().string() << "\n";
-            std::cout << "  Хеш: " << h << "\n";
-            std::cout << "  Действие: [1] В карантин  [2] Удалить  [3] Пропустить: ";
+            std::cout << "\r                                                                              \r";
+            SetConsoleTextAttribute(hConsole, 12);
+            std::cout << " [УГРОЗА] " << wide_to_utf8(entry.path().wstring()) << "\n";
+            SetConsoleTextAttribute(hConsole, 7);
+            std::cout << "   Сигнатура SHA-256 : " << h << "\n";
+            std::cout << "   Выберите действие  : [1] В карантин   [2] Удалить   [3] Пропустить > ";
+
             char act;
             std::cin >> act;
             std::cin.ignore(10000, '\n');
@@ -102,74 +151,57 @@ void scan_path(const fs::path& root, const std::unordered_set<std::string>& db) 
             } else if (act == '2') {
                 std::error_code ec;
                 fs::remove(entry.path(), ec);
-                std::cout << (!ec ? "  -> Файл удален.\n" : "  -> Не удалось удалить.\n");
+                std::cout << (!ec ? "   [+] Угроза обезврежена (файл удален).\n" : "   [!] Не удалось удалить файл.\n");
             }
+            std::cout << "\n";
         }
     }
 
-    std::cout << "\r                                                                      \r";
-    std::cout << "\nПроверка завершена.\n";
-    std::cout << "Файлов проверено: " << total << "\n";
-    std::cout << "Угроз обнаружено: " << detected << "\n";
+    std::cout << "\r                                                                              \r";
+    SetConsoleTextAttribute(hConsole, 10);
+    std::cout << "\n +----------------------- РЕЗУЛЬТАТЫ СКАНИРОВАНИЯ ---------------------------+\n";
+    SetConsoleTextAttribute(hConsole, 7);
+    std::cout << " |  Проверено объектов : " << total << "\n";
+    std::cout << " |  Обнаружено угроз   : ";
+    SetConsoleTextAttribute(hConsole, detected > 0 ? 12 : 10);
+    std::cout << detected << "\n";
+    SetConsoleTextAttribute(hConsole, 10);
+    std::cout << " +---------------------------------------------------------------------------+\n";
+    SetConsoleTextAttribute(hConsole, 7);
 }
 
 int main() {
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
-    SetConsoleTitleA("Mamkin Defender v2.0");
+    SetConsoleTitleA("Mamkin Defender v3.0 — Сканер безопасности");
 
-    // Цветовая схема консоли (светло-серый текст, аккуратный вид)
     HANDLE hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
-    SetConsoleTextAttribute(hConsole, 7);
 
     std::unordered_set<std::string> db = {
         "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
     };
     load_external_db(db);
 
-    const char* userProfile = std::getenv("USERPROFILE");
-    fs::path baseUser = userProfile ? fs::path(userProfile) : fs::path("C:\\");
-
     while (true) {
-        system("cls");
-        SetConsoleTextAttribute(hConsole, 11);
-        std::cout << "  __  __                 _    _       ____        __                _           \n";
-        std::cout << " |  \\/  | __ _ _ __ ___ | | _(_)_ __ |  _ \\  ___ / _| ___ _ __   __| | ___ _ __ \n";
-        std::cout << " | |\\/| |/ _` | '_ ` _ \\| |/ / | '_ \\| | | |/ _ \\ |_ / _ \\ '_ \\ / _` |/ _ \\ '__|\n";
-        std::cout << " | |  | | (_| | | | | | |   <| | | | | |_| |  __/  _|  __/ | | | (_| |  __/ |   \n";
-        std::cout << " |_|  |_|\\__,_|_| |_| |_|_|\\_\\_|_| |_|____/ \\___|_|  \\___|_| |_|\\__,_|\\___|_|   \n";
+        draw_header(hConsole, db.size());
+
+        SetConsoleTextAttribute(hConsole, 10);
+        std::cout << " МЕНЮ УПРАВЛЕНИЯ:\n\n";
         SetConsoleTextAttribute(hConsole, 7);
-        std::cout << "                                                                    build 2.0\n\n";
-        std::cout << " Сигнатур в базе: " << db.size() << "\n";
-        std::cout << " -----------------------------------------------------------------------------\n";
-        std::cout << " [1] Быстрая проверка (Загрузки + Рабочий стол)\n";
-        std::cout << " [2] Проверить папку Загрузки\n";
-        std::cout << " [3] Указать свой путь или диск\n";
-        std::cout << " [0] Выход\n";
-        std::cout << " -----------------------------------------------------------------------------\n";
-        std::cout << " Выбор > ";
+        std::cout << "  [1] Выбрать папку или диск через Проводник Windows...\n";
+        std::cout << "  [0] Выход из программы\n\n";
+        SetConsoleTextAttribute(hConsole, 10);
+        std::cout << " > ";
+        SetConsoleTextAttribute(hConsole, 7);
 
         std::string choice;
         std::getline(std::cin, choice);
 
         if (choice == "1") {
-            scan_path(baseUser / "Downloads", db);
-            scan_path(baseUser / "Desktop", db);
+            fs::path chosen = select_folder_dialog();
             std::cout << "\n";
-            system("pause");
-        } else if (choice == "2") {
-            scan_path(baseUser / "Downloads", db);
-            std::cout << "\n";
-            system("pause");
-        } else if (choice == "3") {
-            std::cout << " Введите путь: ";
-            std::string custom;
-            std::getline(std::cin, custom);
-            // Убираем кавычки, если папку перетащили мышкой в окно
-            if (custom.size() >= 2 && custom.front() == '"' && custom.back() == '"') {
-                custom = custom.substr(1, custom.size() - 2);
-            }
-            scan_path(custom, db);
+            scan_path(chosen, db, hConsole);
             std::cout << "\n";
             system("pause");
         } else if (choice == "0") {
@@ -177,5 +209,6 @@ int main() {
         }
     }
 
+    CoUninitialize();
     return 0;
 }
