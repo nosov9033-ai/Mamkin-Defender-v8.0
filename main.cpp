@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <algorithm>
 
 namespace fs = std::filesystem;
@@ -32,20 +33,25 @@ using StrVec  = std::vector<std::wstring>;
 using PathVec = std::vector<fs::path>;
 
 enum {
-    ID_BTN_FAST = 101, ID_BTN_DEEP, ID_BTN_FOLDER, ID_BTN_FILE, ID_BTN_STOP, ID_BTN_QUAR, ID_BTN_FULL,
+    ID_BTN_FAST = 101, ID_BTN_DEEP, ID_BTN_FOLDER, ID_BTN_FILE,
+    ID_BTN_STOP, ID_BTN_QUAR, ID_BTN_UNINST, ID_BTN_GAME, ID_BTN_FULL,
     ID_PROGRESS, ID_LIST, ID_STATUS, ID_CURFILE,
+    ID_UN_LIST = 201, ID_UN_RUN, ID_UN_FORCE, ID_UN_REFRESH,
     WM_UPD = WM_USER + 1, WM_DONE, WM_ALERT
 };
 
 enum ScanMode { MODE_FAST, MODE_DEEP, MODE_CUSTOM_DIR, MODE_CUSTOM_FILE };
 struct Rule { std::string pat; int score; std::wstring tag; };
 struct Verdict { bool bad = false; int score = 0; std::wstring name; };
+struct AppEntry { std::wstring name, publisher, uninstallCmd, installLoc, regKeyPath; HKEY rootKey; REGSAM viewFlag; };
 
-HWND hWndMain, hProg, hList, hStat, hCur, hBtnFast, hBtnDeep, hBtnFld, hBtnFil, hBtnStp, hBtnQrn, hBtnFull;
+HWND hWndMain, hProg, hList, hStat, hCur;
+HWND hBtnFast, hBtnDeep, hBtnFld, hBtnFil, hBtnStp, hBtnQrn, hBtnUninst, hBtnGame, hBtnFull;
 HFONT hFntTitle, hFntSub, hFntBold, hFntNorm;
 HBRUSH hBrHead, hBrBg, hBrList;
 std::unordered_set<std::string> g_db;
 PathVec g_threats;
+std::vector<AppEntry> g_apps;
 std::atomic<bool> g_busy(false), g_stop(false);
 fs::path g_selfExe, g_quarDir;
 bool g_isFullscreen = false;
@@ -55,40 +61,30 @@ const char SLASH_A = 92;
 const wchar_t SLASH_W = 92;
 
 const std::vector<Rule> g_rules = {
-    {"CreateRemoteThread", 60, L"ProcessInjection"},
-    {"WriteProcessMemory", 50, L"MemoryPatch"},
-    {"VirtualAllocEx", 45, L"RemoteAlloc"},
-    {"NtUnmapViewOfSection", 70, L"ProcessHollowing"},
-    {"SetWindowsHookEx", 55, L"Keylogger"},
-    {"GetAsyncKeyState", 35, L"KeySpy"},
-    {"URLDownloadToFile", 50, L"Downloader"},
-    {"WinHttpOpen", 25, L"NetAgent"},
-    {"ShellExecute", 25, L"ExecLauncher"},
-    {"CreateProcess", 20, L"ProcSpawn"},
-    {"RegSetValueEx", 30, L"RegistryMod"},
-    {std::string("CurrentVersion") + SLASH_A + "Run", 55, L"Persistence"},
-    {"IsDebuggerPresent", 30, L"AntiDebug"},
-    {"vssadmin", 65, L"ShadowDelete"},
-    {"powershell", 35, L"ScriptHost"},
-    {"PyInstaller", 45, L"PackedPython"},
-    {"MEI\014\013\012\013\012", 55, L"PyInstallerOverlay"},
-    {"UPX0", 45, L"UPXPacked"},
+    {"CreateRemoteThread", 60, L"ProcessInjection"}, {"WriteProcessMemory", 50, L"MemoryPatch"},
+    {"VirtualAllocEx", 45, L"RemoteAlloc"}, {"NtUnmapViewOfSection", 70, L"ProcessHollowing"},
+    {"SetWindowsHookEx", 55, L"Keylogger"}, {"GetAsyncKeyState", 35, L"KeySpy"},
+    {"URLDownloadToFile", 50, L"Downloader"}, {"WinHttpOpen", 25, L"NetAgent"},
+    {"ShellExecute", 25, L"ExecLauncher"}, {"CreateProcess", 20, L"ProcSpawn"},
+    {"RegSetValueEx", 30, L"RegistryMod"}, {std::string("CurrentVersion") + SLASH_A + "Run", 55, L"Persistence"},
+    {"IsDebuggerPresent", 30, L"AntiDebug"}, {"vssadmin", 65, L"ShadowDelete"},
+    {"powershell", 35, L"ScriptHost"}, {"PyInstaller", 45, L"PackedPython"},
+    {"MEI\014\013\012\013\012", 55, L"PyInstallerOverlay"}, {"UPX0", 45, L"UPXPacked"},
     {std::string("X5O!P%@AP[4") + SLASH_A + "PZX54(P^)7CC)7}$EICAR", 100, L"EICAR-Test-File"}
 };
 
+// ==================== ЗАСТАВКА ПРИ ЗАГРУЗКЕ ====================
 void show_splash_screen(HINSTANCE hInst) {
     WNDCLASSW swc = { 0 };
-    swc.lpfnWndProc = DefWindowProcW;
-    swc.hInstance = hInst;
-    swc.hbrBackground = CreateSolidBrush(RGB(18, 22, 26));
-    swc.lpszClassName = L"MDSplash";
+    swc.lpfnWndProc = DefWindowProcW; swc.hInstance = hInst;
+    swc.hbrBackground = CreateSolidBrush(RGB(18, 22, 26)); swc.lpszClassName = L"MDSplash9";
     RegisterClassW(&swc);
 
     int sw = 480, sh = 240;
     int sx = (GetSystemMetrics(SM_CXSCREEN) - sw) / 2;
     int sy = (GetSystemMetrics(SM_CYSCREEN) - sh) / 2;
 
-    HWND hSplash = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"MDSplash", L"", WS_POPUP | WS_BORDER, sx, sy, sw, sh, NULL, NULL, hInst, NULL);
+    HWND hSplash = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"MDSplash9", L"", WS_POPUP | WS_BORDER, sx, sy, sw, sh, NULL, NULL, hInst, NULL);
     HWND hBar = CreateWindowW(PROGRESS_CLASSW, NULL, WS_VISIBLE | WS_CHILD, 35, 175, sw - 70, 14, hSplash, NULL, hInst, NULL);
     SendMessageW(hBar, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
 
@@ -96,14 +92,12 @@ void show_splash_screen(HINSTANCE hInst) {
     HFONT fSm = CreateFontW(15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     HBRUSH brTop = CreateSolidBrush(RGB(13, 115, 102));
 
-    ShowWindow(hSplash, SW_SHOW);
-    UpdateWindow(hSplash);
-
+    ShowWindow(hSplash, SW_SHOW); UpdateWindow(hSplash);
     StrVec stages = {
-        L"Инициализация ядра ThreatSense v8.1...",
-        L"Загрузка сигнатурной базы SHA-256...",
-        L"Подключение модуля проверки цифровых подписей...",
-        L"Подготовка эвристического анализатора PE..."
+        L"Инициализация ядра ThreatSense v9.0...",
+        L"Загрузка сигнатурной базы и эвристики...",
+        L"Подключение модуля Uninstall Tool...",
+        L"Запуск игровой среды Trojan Hunt..."
     };
 
     for (int step = 0; step <= 100; step += 5) {
@@ -114,131 +108,329 @@ void show_splash_screen(HINSTANCE hInst) {
         HBRUSH brBg = CreateSolidBrush(RGB(18, 22, 26)); FillRect(hdc, &rcMid, brBg); DeleteObject(brBg);
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(255, 255, 255)); SelectObject(hdc, fBig);
-        TextOutW(hdc, 35, 20, L"MAMKIN DEFENDER v8.1", 20);
+        TextOutW(hdc, 35, 20, L"MAMKIN DEFENDER v9.0", 20);
         SetTextColor(hdc, RGB(140, 230, 205)); SelectObject(hdc, fSm);
         const std::wstring& msg = stages[step / 26];
         TextOutW(hdc, 35, 115, msg.c_str(), (int)msg.size());
         ReleaseDC(hSplash, hdc);
-        Sleep(40);
+        Sleep(35);
     }
-
     DeleteObject(fBig); DeleteObject(fSm); DeleteObject(brTop);
     DestroyWindow(hSplash);
 }
 
-void toggle_fullscreen(HWND hwnd) {
-    DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
-    if (!g_isFullscreen) {
-        MONITORINFO mi = { sizeof(mi) };
-        if (GetWindowPlacement(hwnd, &g_wpPrev) && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
-            SetWindowLongW(hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
-            SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-            g_isFullscreen = true;
-            SetWindowTextW(hBtnFull, L"Окно [F11]");
-        }
-    } else {
-        SetWindowLongW(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
-        SetWindowPlacement(hwnd, &g_wpPrev);
-        SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-        g_isFullscreen = false;
-        SetWindowTextW(hBtnFull, L"Экран [F11]");
-    }
-}
+// ==================== МОДУЛЬ UNINSTALL TOOL ====================
+void load_installed_apps(HWND hListBox) {
+    g_apps.clear();
+    SendMessageW(hListBox, LB_RESETCONTENT, 0, 0);
 
-void layout_controls(int w, int h) {
-    if (w < 500 || h < 320) return;
-    int pad = 20, innerW = w - pad * 2;
-    MoveWindow(hStat, pad, 76, innerW, 22, TRUE);
-    int y1 = 108, y2 = 152, bh = 36, gap = 8;
-    int topW = (innerW - gap * 2) / 3;
-    MoveWindow(hBtnFast, pad, y1, topW, bh, TRUE);
-    MoveWindow(hBtnDeep, pad + topW + gap, y1, topW, bh, TRUE);
-    MoveWindow(hBtnFld,  pad + (topW + gap) * 2, y1, innerW - (topW + gap) * 2, bh, TRUE);
-    int botW = (innerW - gap * 3) / 4;
-    MoveWindow(hBtnFil,  pad, y2, botW, bh, TRUE);
-    MoveWindow(hBtnStp,  pad + botW + gap, y2, botW, bh, TRUE);
-    MoveWindow(hBtnQrn,  pad + (botW + gap) * 2, y2, botW, bh, TRUE);
-    MoveWindow(hBtnFull, pad + (botW + gap) * 3, y2, innerW - (botW + gap) * 3, bh, TRUE);
-    MoveWindow(hCur, pad, 202, innerW, 20, TRUE);
-    MoveWindow(hProg, pad, 228, innerW, 14, TRUE);
-    MoveWindow(hList, pad, 254, innerW, h - 254 - pad, TRUE);
-}
+    std::wstring subKey = std::wstring(L"SOFTWARE") + SLASH_W + L"Microsoft" + SLASH_W + L"Windows" + SLASH_W + L"CurrentVersion" + SLASH_W + L"Uninstall";
+    struct RootInfo { HKEY root; REGSAM view; };
+    std::vector<RootInfo> roots = {
+        { HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY },
+        { HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY },
+        { HKEY_CURRENT_USER,  0 }
+    };
 
-bool is_digitally_signed(const fs::path& p) {
-    try {
-        WINTRUST_FILE_INFO fd = { sizeof(fd), p.c_str(), 0, 0 };
-        GUID pol = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-        WINTRUST_DATA wd = { 0 };
-        wd.cbStruct = sizeof(wd); wd.dwUIChoice = WTD_UI_NONE;
-        wd.dwUnionChoice = WTD_CHOICE_FILE; wd.dwStateAction = WTD_STATEACTION_VERIFY; wd.pFile = &fd;
-        LONG st = WinVerifyTrust(NULL, &pol, &wd);
-        wd.dwStateAction = WTD_STATEACTION_CLOSE; WinVerifyTrust(NULL, &pol, &wd);
-        return st == ERROR_SUCCESS;
-    } catch (...) {
-        return false;
-    }
-}
+    for (const auto& r : roots) {
+        HKEY hUninst = NULL;
+        if (RegOpenKeyExW(r.root, subKey.c_str(), 0, KEY_READ | r.view, &hUninst) != ERROR_SUCCESS) continue;
+        DWORD index = 0;
+        wchar_t keyName[256];
+        DWORD keyLen = 256;
+        while (RegEnumKeyExW(hUninst, index++, keyName, &keyLen, NULL, NULL, NULL, NULL) == ERROR_SUCCESS) {
+            keyLen = 256;
+            HKEY hApp = NULL;
+            if (RegOpenKeyExW(hUninst, keyName, 0, KEY_READ | r.view, &hApp) == ERROR_SUCCESS) {
+                wchar_t dispName[512] = { 0 }, pub[256] = { 0 }, unCmd[1024] = { 0 }, instLoc[512] = { 0 };
+                DWORD szName = sizeof(dispName), szPub = sizeof(pub), szCmd = sizeof(unCmd), szLoc = sizeof(instLoc);
+                DWORD sysComp = 0, szSys = sizeof(sysComp);
 
-fs::path modern_pick_dialog(HWND owner, bool pickFolder) {
-    fs::path result;
-    IFileOpenDialog* pDlg = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, NULL, CLSCTX_ALL, IID_IFileOpenDialog, reinterpret_cast<void**>(&pDlg)))) {
-        DWORD opts = 0; pDlg->GetOptions(&opts);
-        pDlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | (pickFolder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
-        pDlg->SetTitle(pickFolder ? L"Выберите папку или диск" : L"Выберите файл для проверки");
-        if (SUCCEEDED(pDlg->Show(owner))) {
-            IShellItem* pItem = nullptr;
-            if (SUCCEEDED(pDlg->GetResult(&pItem))) {
-                PWSTR pszPath = nullptr;
-                if (SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszPath))) { result = pszPath; CoTaskMemFree(pszPath); }
-                pItem->Release();
+                RegQueryValueExW(hApp, L"SystemComponent", NULL, NULL, (LPBYTE)&sysComp, &szSys);
+                if (sysComp != 1 && RegQueryValueExW(hApp, L"DisplayName", NULL, NULL, (LPBYTE)dispName, &szName) == ERROR_SUCCESS && wcslen(dispName) > 0) {
+                    RegQueryValueExW(hApp, L"Publisher", NULL, NULL, (LPBYTE)pub, &szPub);
+                    RegQueryValueExW(hApp, L"UninstallString", NULL, NULL, (LPBYTE)unCmd, &szCmd);
+                    RegQueryValueExW(hApp, L"InstallLocation", NULL, NULL, (LPBYTE)instLoc, &szLoc);
+
+                    AppEntry app;
+                    app.name = dispName;
+                    app.publisher = wcslen(pub) > 0 ? pub : L"Неизвестный издатель";
+                    app.uninstallCmd = unCmd;
+                    app.installLoc = instLoc;
+                    app.regKeyPath = subKey + SLASH_W + keyName;
+                    app.rootKey = r.root;
+                    app.viewFlag = r.view;
+                    g_apps.push_back(app);
+                }
+                RegCloseKey(hApp);
             }
         }
-        pDlg->Release();
+        RegCloseKey(hUninst);
     }
-    return result;
+
+    std::sort(g_apps.begin(), g_apps.end(), [](const AppEntry& a, const AppEntry& b) { return a.name < b.name; });
+    for (const auto& a : g_apps) {
+        std::wstring line = a.name + L"   [" + a.publisher + L"]";
+        SendMessageW(hListBox, LB_ADDSTRING, 0, (LPARAM)line.c_str());
+    }
 }
 
+LRESULT CALLBACK UninstWndProc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
+    static HWND hUnList, hBtnRun, hBtnForce, hBtnRef;
+    if (m == WM_CREATE) {
+        hUnList = CreateWindowW(L"LISTBOX", NULL, WS_VISIBLE | WS_CHILD | WS_BORDER | WS_VSCROLL | LBS_NOTIFY, 15, 45, 650, 310, hwnd, (HMENU)ID_UN_LIST, NULL, NULL);
+        hBtnRun = CreateWindowW(L"BUTTON", L"Обычное удаление", WS_VISIBLE | WS_CHILD, 15, 368, 200, 34, hwnd, (HMENU)ID_UN_RUN, NULL, NULL);
+        hBtnForce = CreateWindowW(L"BUTTON", L"Принудительно удалить", WS_VISIBLE | WS_CHILD, 225, 368, 220, 34, hwnd, (HMENU)ID_UN_FORCE, NULL, NULL);
+        hBtnRef = CreateWindowW(L"BUTTON", L"Обновить список", WS_VISIBLE | WS_CHILD, 455, 368, 210, 34, hwnd, (HMENU)ID_UN_REFRESH, NULL, NULL);
+        HWND arr[] = { hUnList, hBtnRun, hBtnForce, hBtnRef };
+        for (HWND c : arr) SendMessageW(c, WM_SETFONT, (WPARAM)hFntBold, 1);
+        load_installed_apps(hUnList);
+    } else if (m == WM_PAINT) {
+        PAINTSTRUCT ps; HDC hdc = BeginPaint(hwnd, &ps);
+        SetBkMode(hdc, TRANSPARENT); SetTextColor(hdc, RGB(110, 235, 195)); SelectObject(hdc, hFntBold);
+        std::wstring hdr = L"Установленные программы в системе (" + std::to_wstring(g_apps.size()) + L" найдено):";
+        TextOutW(hdc, 15, 14, hdr.c_str(), (int)hdr.size());
+        EndPaint(hwnd, &ps);
+    } else if (m == WM_COMMAND) {
+        int id = LOWORD(wp);
+        int sel = (int)SendMessageW(hUnList, LB_GETCURSEL, 0, 0);
+        if (id == ID_UN_REFRESH) {
+            load_installed_apps(hUnList);
+            InvalidateRect(hwnd, NULL, TRUE);
+        } else if (id == ID_UN_RUN && sel >= 0 && sel < (int)g_apps.size()) {
+            if (g_apps[sel].uninstallCmd.empty()) {
+                MessageBoxW(hwnd, L"У этой программы нет штатного деинсталлятора. Используйте «Принудительно удалить».", L"Uninstall Tool", MB_OK | MB_ICONINFORMATION);
+            } else {
+                STARTUPINFOW si = { sizeof(si) }; PROCESS_INFORMATION pi = { 0 };
+                std::wstring cmd = g_apps[sel].uninstallCmd;
+if (CreateProcessW(NULL, &cmd[0], NULL, NULL, FALSE, 0, NULL, NULL, &si, π)) {
+CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+} else {
+ShellExecuteW(hwnd, L"open", g_apps[sel].uninstallCmd.c_str(), NULL, NULL, SW_SHOWNORMAL);
+}
+}
+} else if (id == ID_UN_FORCE && sel >= 0 && sel < (int)g_apps.size()) {
+std::wstring ask = L"Принудительно удалить запись о программе «" + g_apps[sel].name + L"» из реестра и очистить её папку?";
+if (MessageBoxW(hwnd, ask.c_str(), L"Принудительное удаление", MB_YESNO | MB_ICONWARNING) == IDYES) {
+RegDeleteKeyExW(g_apps[sel].rootKey, g_apps[sel].regKeyPath.c_str(), g_apps[sel].viewFlag, 0);
+if (!g_apps[sel].installLoc.empty() && g_apps[sel].installLoc.size() > 6) {
+std::error_code ec;
+fs::remove_all(g_apps[sel].installLoc, ec);
+}
+load_installed_apps(hUnList);
+InvalidateRect(hwnd, NULL, TRUE);
+MessageBoxW(hwnd, L"Следы программы удалены!", L"Uninstall Tool", MB_OK | MB_ICONINFORMATION);
+}
+}
+}
+return DefWindowProcW(hwnd, m, wp, lp);
+}
+void open_uninstall_tool(HINSTANCE hInst) {
+WNDCLASSW wc = { 0 };
+wc.lpfnWndProc = UninstWndProc; wc.hInstance = hInst;
+wc.hbrBackground = CreateSolidBrush(RGB(24, 28, 32));
+wc.hCursor = LoadCursor(0, IDC_ARROW); wc.lpszClassName = L"MDUninstWnd";
+RegisterClassW(&wc);
+HWND hUn = CreateWindowW(L"MDUninstWnd", L"Mamkin Uninstall Tool — Менеджер удаления программ",
+WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 695, 455, hWndMain, NULL, hInst, NULL);
+ShowWindow(hUn, SW_SHOW);
+}
+// ==================== МИНИ-ИГРА «ОХОТА НА ТРОЯНЫ» ====================
+struct GameObj { int x, y, vx, vy, r; bool isVirus; std::wstring label; };
+std::vector g_objs;
+int g_score = 0, g_lives = 3;
+LRESULT CALLBACK GameWndProc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
+if (m == WM_CREATE) {
+g_objs.clear(); g_score = 0; g_lives = 3;
+SetTimer(hwnd, 1, 30, NULL);
+SetTimer(hwnd, 2, 850, NULL);
+} else if (m == WM_TIMER) {
+if (wp == 2) {
+GameObj o;
+o.r = 28;
+o.x = 50 + rand() % 460;
+o.y = 390;
+o.vx = (rand() % 7) - 3;
+o.vy = -(11 + rand() % 5);
+o.isVirus = (rand() % 4 != 0);
+const wchar_t* vNames[] = { L"Trojan", L"Miner", L"Worm", L"Stealer" };
+o.label = o.isVirus ? vNames[rand() % 4] : L"Win32";
+g_objs.push_back(o);
+} else if (wp == 1) {
+for (size_t i = 0; i < g_objs.size(); ) {
+g_objs[i].x += g_objs[i].vx;
+g_objs[i].y += g_objs[i].vy;
+g_objs[i].vy += 1; // гравитация
+if (g_objs[i].y > 430) {
+if (g_objs[i].isVirus) g_lives--;
+g_objs.erase(g_objs.begin() + i);
+} else {
+++i;
+}
+}
+if (g_lives <= 0) {
+KillTimer(hwnd, 1); KillTimer(hwnd, 2);
+std::wstring endMsg = L"Система заражена! Игра окончена.\nВаш счёт: " + std::to_wstring(g_score) + L" очков.";
+MessageBoxW(hwnd, endMsg.c_str(), L"Trojan Hunt — Game Over", MB_OK | MB_ICONWARNING);
+DestroyWindow(hwnd);
+return 0;
+}
+InvalidateRect(hwnd, NULL, FALSE);
+}
+} else if (m == WM_LBUTTONDOWN) {
+int mx = LOWORD(lp), my = HIWORD(lp);
+for (size_t i = 0; i < g_objs.size(); ++i) {
+int dx = mx - g_objs[i].x, dy = my - g_objs[i].y;
+if (dx * dx + dy * dy <= (g_objs[i].r + 8) * (g_objs[i].r + 8)) {
+if (g_objs[i].isVirus) g_score += 10;
+else g_lives--;
+g_objs.erase(g_objs.begin() + i);
+InvalidateRect(hwnd, NULL, FALSE);
+break;
+}
+}
+} else if (m == WM_PAINT) {
+PAINTSTRUCT ps; HDC hdc = BeginPaint(hwnd, &ps);
+RECT rc; GetClientRect(hwnd, &rc);
+HDC memDC = CreateCompatibleDC(hdc);
+HBITMAP memBmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
+SelectObject(memDC, memBmp);
+HBRUSH bg = CreateSolidBrush(RGB(20, 24, 30));
+FillRect(memDC, &rc, bg); DeleteObject(bg);
+SetBkMode(memDC, TRANSPARENT);
+SetTextColor(memDC, RGB(110, 235, 195)); SelectObject(memDC, hFntBold);
+std::wstring hud = L"Очки: " + std::to_wstring(g_score) + L"   |   Жизни: " + std::to_wstring(g_lives) + L"   |   Сбивай красные вирусы, не трогай зелёный Win32!";
+TextOutW(memDC, 15, 12, hud.c_str(), (int)hud.size());
+for (const auto& o : g_objs) {
+HBRUSH br = CreateSolidBrush(o.isVirus ? RGB(210, 45, 55) : RGB(25, 165, 115));
+SelectObject(memDC, br);
+Ellipse(memDC, o.x - o.r, o.y - o.r, o.x + o.r, o.y + o.r);
+DeleteObject(br);
+SetTextColor(memDC, RGB(255, 255, 255));
+TextOutW(memDC, o.x - 20, o.y - 8, o.label.c_str(), (int)o.label.size());
+}
+BitBlt(hdc, 0, 0, rc.right, rc.bottom, memDC, 0, 0, SRCCOPY);
+DeleteObject(memBmp); DeleteDC(memDC);
+EndPaint(hwnd, &ps);
+} else if (m == WM_DESTROY) {
+KillTimer(hwnd, 1); KillTimer(hwnd, 2);
+}
+return DefWindowProcW(hwnd, m, wp, lp);
+}
+void open_mini_game(HINSTANCE hInst) {
+srand((unsigned int)time(NULL));
+WNDCLASSW wc = { 0 };
+wc.lpfnWndProc = GameWndProc; wc.hInstance = hInst;
+wc.hCursor = LoadCursor(0, IDC_CROSS); wc.lpszClassName = L"MDGameWnd";
+RegisterClassW(&wc);
+HWND hGm = CreateWindowW(L"MDGameWnd", L"Мини-игра: Охота на трояны (Trojan Hunt)",
+WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 580, 420, hWndMain, NULL, hInst, NULL);
+ShowWindow(hGm, SW_SHOW);
+}
+// ==================== ОСНОВНОЙ ДВИЖОК АНТИВИРУСА ====================
+void toggle_fullscreen(HWND hwnd) {
+DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
+if (!g_isFullscreen) {
+MONITORINFO mi = { sizeof(mi) };
+if (GetWindowPlacement(hwnd, &g_wpPrev) && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+SetWindowLongW(hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
+SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+g_isFullscreen = true; SetWindowTextW(hBtnFull, L"Окно [F11]");
+}
+} else {
+SetWindowLongW(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+SetWindowPlacement(hwnd, &g_wpPrev);
+SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+g_isFullscreen = false; SetWindowTextW(hBtnFull, L"Экран [F11]");
+}
+}
+void layout_controls(int w, int h) {
+if (w < 560 || h < 340) return;
+int pad = 20, innerW = w - pad * 2;
+MoveWindow(hStat, pad, 76, innerW, 22, TRUE);
+int y1 = 108, y2 = 152, bh = 36, gap = 8;
+int topW = (innerW - gap * 3) / 4;
+MoveWindow(hBtnFast, pad, y1, topW, bh, TRUE);
+MoveWindow(hBtnDeep, pad + topW + gap, y1, topW, bh, TRUE);
+MoveWindow(hBtnFld,  pad + (topW + gap) * 2, y1, topW, bh, TRUE);
+MoveWindow(hBtnFil,  pad + (topW + gap) * 3, y1, innerW - (topW + gap) * 3, bh, TRUE);
+int botW = (innerW - gap * 4) / 5;
+MoveWindow(hBtnStp,    pad, y2, botW, bh, TRUE);
+MoveWindow(hBtnQrn,    pad + botW + gap, y2, botW, bh, TRUE);
+MoveWindow(hBtnUninst, pad + (botW + gap) * 2, y2, botW, bh, TRUE);
+MoveWindow(hBtnGame,   pad + (botW + gap) * 3, y2, botW, bh, TRUE);
+MoveWindow(hBtnFull,   pad + (botW + gap) * 4, y2, innerW - (botW + gap) * 4, bh, TRUE);
+MoveWindow(hCur, pad, 202, innerW, 20, TRUE);
+MoveWindow(hProg, pad, 228, innerW, 14, TRUE);
+MoveWindow(hList, pad, 254, innerW, h - 254 - pad, TRUE);
+}
+bool is_digitally_signed(const fs::path& p) {
+try {
+WINTRUST_FILE_INFO fd = { sizeof(fd), p.c_str(), 0, 0 };
+GUID pol = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+WINTRUST_DATA wd = { 0 };
+wd.cbStruct = sizeof(wd); wd.dwUIChoice = WTD_UI_NONE;
+wd.dwUnionChoice = WTD_CHOICE_FILE; wd.dwStateAction = WTD_STATEACTION_VERIFY; wd.pFile = &fd;
+LONG st = WinVerifyTrust(NULL, &pol, &wd);
+wd.dwStateAction = WTD_STATEACTION_CLOSE; WinVerifyTrust(NULL, &pol, &wd);
+return st == ERROR_SUCCESS;
+} catch (...) { return false; }
+}
+fs::path modern_pick_dialog(HWND owner, bool pickFolder) {
+fs::path result;
+IFileOpenDialog* pDlg = nullptr;
+if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, NULL, CLSCTX_ALL, IID_IFileOpenDialog, reinterpret_cast<void**>(&pDlg)))) {
+DWORD opts = 0; pDlg->GetOptions(&opts);
+pDlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | (pickFolder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
+pDlg->SetTitle(pickFolder ? L"Выберите папку или диск" : L"Выберите файл для проверки");
+if (SUCCEEDED(pDlg->Show(owner))) {
+IShellItem* pItem = nullptr;
+if (SUCCEEDED(pDlg->GetResult(&pItem))) {
+PWSTR pszPath = nullptr;
+if (SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszPath))) { result = pszPath; CoTaskMemFree(pszPath); }
+pItem->Release();
+}
+}
+pDlg->Release();
+}
+return result;
+}
 std::string sha256_file(const fs::path& p) {
-    try {
-        std::ifstream f(p, std::ios::binary);
-        if (!f) return "";
-        HCRYPTPROV prov = 0; HCRYPTHASH hash = 0;
-        if (!CryptAcquireContext(&prov, 0, 0, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) return "";
-        if (!CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash)) { CryptReleaseContext(prov, 0); return ""; }
-        ByteVec buf(32768);
-        while (f.read(buf.data(), buf.size()) || f.gcount() > 0)
-            CryptHashData(hash, reinterpret_cast<BYTE*>(buf.data()), (DWORD)f.gcount(), 0);
-        std::array<BYTE, 32> raw = { 0 }; DWORD len = 32; std::string out;
-        if (CryptGetHashParam(hash, HP_HASHVAL, raw.data(), &len, 0)) {
-            const char hex[] = "0123456789abcdef";
-            for (DWORD i = 0; i < len; ++i) { out += hex[raw[i] >> 4]; out += hex[raw[i] & 15]; }
-        }
-        CryptDestroyHash(hash); CryptReleaseContext(prov, 0);
-        return out;
-    } catch (...) {
-        return "";
-    }
+try {
+std::ifstream f(p, std::ios::binary);
+if (!f) return "";
+HCRYPTPROV prov = 0; HCRYPTHASH hash = 0;
+if (!CryptAcquireContext(&prov, 0, 0, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) return "";
+if (!CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash)) { CryptReleaseContext(prov, 0); return ""; }
+ByteVec buf(32768);
+while (f.read(buf.data(), buf.size()) || f.gcount() > 0)
+CryptHashData(hash, reinterpret_cast<BYTE*>(buf.data()), (DWORD)f.gcount(), 0);
+std::array<BYTE, 32> raw = { 0 }; DWORD len = 32; std::string out;
+if (CryptGetHashParam(hash, HP_HASHVAL, raw.data(), &len, 0)) {
+const char hex[] = "0123456789abcdef";
+for (DWORD i = 0; i < len; ++i) { out += hex[raw[i] >> 4]; out += hex[raw[i] & 15]; }
 }
-
+CryptDestroyHash(hash); CryptReleaseContext(prov, 0);
+return out;
+} catch (...) { return ""; }
+}
 Verdict analyze_deep(const fs::path& p, bool fastMode) {
-    Verdict res;
-    try {
-        std::ifstream f(p, std::ios::binary);
-        if (!f) return res;
-        f.seekg(0, std::ios::end);
-        uint64_t fileSize = (uint64_t)f.tellg();
-        f.seekg(0, std::ios::beg);
-        if (fileSize == 0) return res;
-        if (fastMode && fileSize > 50ULL * 1024 * 1024) return res;
-
-        bool isPE = false, hasOverlay = false;
-        if (fileSize > 512) {
-            ByteVec hdr(4096, 0);
-            f.read(hdr.data(), std::min<uint64_t>(fileSize, 4096));
-            f.clear(); f.seekg(0, std::ios::beg);
-            IMAGE_DOS_HEADER dos = { 0 };
-            std::memcpy(&dos, hdr.data(), sizeof(dos));
+Verdict res;
+try {
+std::ifstream f(p, std::ios::binary);
+if (!f) return res;
+f.seekg(0, std::ios::end);
+uint64_t fileSize = (uint64_t)f.tellg();
+f.seekg(0, std::ios::beg);
+if (fileSize == 0) return res;
+if (fastMode && fileSize > 50ULL * 1024 * 1024) return res;
+bool isPE = false, hasOverlay = false;
+if (fileSize > 512) {
+ByteVec hdr(4096, 0);
+f.read(hdr.data(), std::min<uint64_t>(fileSize, 4096));
+f.clear(); f.seekg(0, std::ios::beg);
+IMAGE_DOS_HEADER dos = { 0 };
+std::memcpy(&dos, hdr.data(), sizeof(dos));
 if (dos.e_magic == IMAGE_DOS_SIGNATURE && dos.e_lfanew > 0 && (size_t)dos.e_lfanew + sizeof(IMAGE_NT_HEADERS32) < hdr.size()) {
 uint32_t peSig = 0;
 std::memcpy(&peSig, hdr.data() + dos.e_lfanew, sizeof(peSig));
@@ -307,9 +499,8 @@ if (g_stop) return;
 try {
 if (fs::equivalent(p, g_selfExe, ec) || p.parent_path() == g_quarDir) return;
 cnt++;
-if (cnt % 5 == 1 || mode == MODE_CUSTOM_FILE) {
+if (cnt % 5 == 1 || mode == MODE_CUSTOM_FILE)
 PostMessageW(hWndMain, WM_UPD, cnt, (LPARAM)new std::wstring(L"Проверка [" + std::to_wstring(cnt) + L"]: " + p.filename().wstring()));
-}
 std::string h = sha256_file(p);
 if (!h.empty() && g_db.count(h)) {
 g_threats.push_back(p);
@@ -331,26 +522,19 @@ PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[" + v.name + L" 
 };
 auto scan_dir_safe = [&](const fs::path& rootDir) {
 if (!fs::exists(rootDir, ec)) return;
-PathVec stack;
-stack.push_back(rootDir);
+PathVec stack; stack.push_back(rootDir);
 while (!stack.empty() && !g_stop) {
-fs::path current = stack.back();
-stack.pop_back();
+fs::path current = stack.back(); stack.pop_back();
 try {
 DWORD attrs = GetFileAttributesW(current.c_str());
-if (attrs == INVALID_FILE_ATTRIBUTES) continue;
-if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) continue;
-if (is_system_trap_dir(current)) continue;
+if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) || is_system_trap_dir(current)) continue;
 for (fs::directory_iterator it(current, fs::directory_options::skip_permission_denied, ec);
 !ec && it != fs::directory_iterator(); it.increment(ec)) {
 if (g_stop) break;
 std::error_code itemEc;
 if (it->is_symlink(itemEc)) continue;
-if (it->is_directory(itemEc)) {
-stack.push_back(it->path());
-} else if (it->is_regular_file(itemEc)) {
-check(it->path());
-}
+if (it->is_directory(itemEc)) stack.push_back(it->path());
+else if (it->is_regular_file(itemEc)) check(it->path());
 }
 } catch (...) {}
 }
@@ -372,14 +556,11 @@ PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[Глубокая
 scan_dir_safe(root);
 }
 }
-} else if (mode == MODE_CUSTOM_DIR) {
-scan_dir_safe(customTarget);
-} else if (mode == MODE_CUSTOM_FILE) {
-check(customTarget);
-}
+} else if (mode == MODE_CUSTOM_DIR) scan_dir_safe(customTarget);
+else if (mode == MODE_CUSTOM_FILE) check(customTarget);
 } catch (...) {}
 if (skippedSigned > 0)
-PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[Белый список] Проверено доверенных подписанных файлов: " + std::to_wstring(skippedSigned)));
+PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[Белый список] Доверенных подписанных файлов: " + std::to_wstring(skippedSigned)));
 PostMessageW(hWndMain, WM_DONE, cnt, g_threats.size());
 }
 void start_scan(ScanMode mode, const fs::path& target = fs::path()) {
@@ -405,21 +586,23 @@ hFntTitle = CreateFontW(23, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CL
 hFntSub = CreateFontW(14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
 hFntBold = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
 hFntNorm = CreateFontW(15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-std::wstring st = L"Защита активна  |  ThreatSense v8.1  |  База: " + std::to_wstring(g_db.size()) + L" + Белый список подписей";
-hStat = CreateWindowW(L"STATIC", st.c_str(), WS_VISIBLE | WS_CHILD, 20, 76, 760, 22, hwnd, (HMENU)ID_STATUS, 0, 0);
-hBtnFast = CreateWindowW(L"BUTTON", L"Быстрая проверка", WS_VISIBLE | WS_CHILD, 20, 108, 240, 36, hwnd, (HMENU)ID_BTN_FAST, 0, 0);
-hBtnDeep = CreateWindowW(L"BUTTON", L"Глубокая проверка (Все диски)", WS_VISIBLE | WS_CHILD, 268, 108, 250, 36, hwnd, (HMENU)ID_BTN_DEEP, 0, 0);
-hBtnFld  = CreateWindowW(L"BUTTON", L"Выбрать папку...", WS_VISIBLE | WS_CHILD, 526, 108, 254, 36, hwnd, (HMENU)ID_BTN_FOLDER, 0, 0);
-hBtnFil  = CreateWindowW(L"BUTTON", L"Проверить файл...", WS_VISIBLE | WS_CHILD, 20, 152, 184, 36, hwnd, (HMENU)ID_BTN_FILE, 0, 0);
-hBtnStp  = CreateWindowW(L"BUTTON", L"Остановить", WS_VISIBLE | WS_CHILD | WS_DISABLED, 212, 152, 184, 36, hwnd, (HMENU)ID_BTN_STOP, 0, 0);
-hBtnQrn  = CreateWindowW(L"BUTTON", L"В карантин", WS_VISIBLE | WS_CHILD | WS_DISABLED, 404, 152, 184, 36, hwnd, (HMENU)ID_BTN_QUAR, 0, 0);
-hBtnFull = CreateWindowW(L"BUTTON", L"Экран [F11]", WS_VISIBLE | WS_CHILD, 596, 152, 184, 36, hwnd, (HMENU)ID_BTN_FULL, 0, 0);
-hCur = CreateWindowW(L"STATIC", L"Выберите тип проверки или нажмите F11 для полноэкранного режима.", WS_VISIBLE | WS_CHILD | SS_PATHELLIPSIS, 20, 202, 760, 20, hwnd, (HMENU)ID_CURFILE, 0, 0);
-hProg = CreateWindowW(PROGRESS_CLASSW, 0, WS_VISIBLE | WS_CHILD | PBS_MARQUEE, 20, 228, 760, 14, hwnd, (HMENU)ID_PROGRESS, 0, 0);
-hList = CreateWindowW(L"LISTBOX", 0, WS_VISIBLE | WS_CHILD | WS_BORDER | WS_VSCROLL | WS_HSCROLL, 20, 254, 760, 230, hwnd, (HMENU)ID_LIST, 0, 0);
-HwndVec ctrls = { hStat, hBtnFast, hBtnDeep, hBtnFld, hBtnFil, hBtnStp, hBtnQrn, hBtnFull, hCur, hList };
+std::wstring st = L"Защита активна  |  ThreatSense v9.0 + Uninstall Tool + Trojan Hunt  |  База: " + std::to_wstring(g_db.size());
+hStat = CreateWindowW(L"STATIC", st.c_str(), WS_VISIBLE | WS_CHILD, 20, 76, 820, 22, hwnd, (HMENU)ID_STATUS, 0, 0);
+hBtnFast = CreateWindowW(L"BUTTON", L"Быстрая проверка", WS_VISIBLE | WS_CHILD, 20, 108, 200, 36, hwnd, (HMENU)ID_BTN_FAST, 0, 0);
+hBtnDeep = CreateWindowW(L"BUTTON", L"Глубокая (Все диски)", WS_VISIBLE | WS_CHILD, 228, 108, 200, 36, hwnd, (HMENU)ID_BTN_DEEP, 0, 0);
+hBtnFld  = CreateWindowW(L"BUTTON", L"Выбрать папку...", WS_VISIBLE | WS_CHILD, 436, 108, 200, 36, hwnd, (HMENU)ID_BTN_FOLDER, 0, 0);
+hBtnFil  = CreateWindowW(L"BUTTON", L"Проверить файл...", WS_VISIBLE | WS_CHILD, 644, 108, 200, 36, hwnd, (HMENU)ID_BTN_FILE, 0, 0);
+hBtnStp    = CreateWindowW(L"BUTTON", L"Остановить", WS_VISIBLE | WS_CHILD | WS_DISABLED, 20, 152, 158, 36, hwnd, (HMENU)ID_BTN_STOP, 0, 0);
+hBtnQrn    = CreateWindowW(L"BUTTON", L"В карантин", WS_VISIBLE | WS_CHILD | WS_DISABLED, 186, 152, 158, 36, hwnd, (HMENU)ID_BTN_QUAR, 0, 0);
+hBtnUninst = CreateWindowW(L"BUTTON", L"Uninstall Tool", WS_VISIBLE | WS_CHILD, 352, 152, 158, 36, hwnd, (HMENU)ID_BTN_UNINST, 0, 0);
+hBtnGame   = CreateWindowW(L"BUTTON", L"Мини-игра", WS_VISIBLE | WS_CHILD, 518, 152, 158, 36, hwnd, (HMENU)ID_BTN_GAME, 0, 0);
+hBtnFull   = CreateWindowW(L"BUTTON", L"Экран [F11]", WS_VISIBLE | WS_CHILD, 684, 152, 160, 36, hwnd, (HMENU)ID_BTN_FULL, 0, 0);
+hCur = CreateWindowW(L"STATIC", L"Готов к работе. Доступны антивирус, Uninstall Tool и мини-игра (F11 — полный экран).", WS_VISIBLE | WS_CHILD | SS_PATHELLIPSIS, 20, 202, 824, 20, hwnd, (HMENU)ID_CURFILE, 0, 0);
+hProg = CreateWindowW(PROGRESS_CLASSW, 0, WS_VISIBLE | WS_CHILD | PBS_MARQUEE, 20, 228, 824, 14, hwnd, (HMENU)ID_PROGRESS, 0, 0);
+hList = CreateWindowW(L"LISTBOX", 0, WS_VISIBLE | WS_CHILD | WS_BORDER | WS_VSCROLL | WS_HSCROLL, 20, 254, 824, 240, hwnd, (HMENU)ID_LIST, 0, 0);
+HwndVec ctrls = { hStat, hBtnFast, hBtnDeep, hBtnFld, hBtnFil, hBtnStp, hBtnQrn, hBtnUninst, hBtnGame, hBtnFull, hCur, hList };
 for (HWND c : ctrls) SendMessageW(c, WM_SETFONT, (WPARAM)hFntBold, 1);
-log_msg(L"Система загружена. Стабильный движок глубокого обхода дисков активен.");
+log_msg(L"Mamkin Defender v9.0 загружен. Выберите режим проверки или инструмент.");
 } else if (m == WM_SIZE) {
 RECT rc; GetClientRect(hwnd, &rc);
 layout_controls(rc.right, rc.bottom);
@@ -430,9 +613,9 @@ RECT rcClient; GetClientRect(hwnd, &rcClient);
 RECT rcHead = { 0, 0, rcClient.right, 64 }; FillRect(hdc, &rcHead, hBrHead);
 SetBkMode(hdc, TRANSPARENT);
 SetTextColor(hdc, RGB(255, 255, 255)); SelectObject(hdc, hFntTitle);
-TextOutW(hdc, 20, 12, L"MAMKIN DEFENDER  |  Cyber Security Suite v8.1", 45);
+TextOutW(hdc, 20, 12, L"MAMKIN DEFENDER  |  Cyber Security & Tools v9.0", 47);
 SetTextColor(hdc, RGB(180, 235, 225)); SelectObject(hdc, hFntSub);
-TextOutW(hdc, 20, 40, L"Быстрое и глубокое сканирование • ThreatSense PE-анализ • Белый список подписей", 79);
+TextOutW(hdc, 20, 40, L"ThreatSense Сканер • Менеджер удаления программ (Uninstall Tool) • Мини-игра", 76);
 EndPaint(hwnd, &ps);
 } else if (m == WM_CTLCOLORSTATIC) {
 SetBkColor((HDC)wp, RGB(24, 28, 32)); SetTextColor((HDC)wp, RGB(225, 232, 238));
@@ -442,7 +625,10 @@ SetBkColor((HDC)wp, RGB(32, 37, 43)); SetTextColor((HDC)wp, RGB(110, 235, 195));
 return (INT_PTR)hBrList;
 } else if (m == WM_COMMAND) {
 int id = LOWORD(wp);
+HINSTANCE hInst = (HINSTANCE)GetWindowLongPtrW(hwnd, GWLP_HINSTANCE);
 if (id == ID_BTN_FULL) toggle_fullscreen(hwnd);
+else if (id == ID_BTN_UNINST) open_uninstall_tool(hInst);
+else if (id == ID_BTN_GAME) open_mini_game(hInst);
 else if (id == ID_BTN_FAST) start_scan(MODE_FAST);
 else if (id == ID_BTN_DEEP) start_scan(MODE_DEEP);
 else if (id == ID_BTN_FOLDER && !g_busy) {
@@ -498,9 +684,9 @@ g_quarDir = g_selfExe.parent_path() / "Quarantine";
 g_db.insert("275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f");
 std::ifstream dbFile("bases.db"); std::string line;
 while (std::getline(dbFile, line)) if (line.size() == 64) g_db.insert(line);
-WNDCLASSW wc = { 0, WndProc, 0, 0, hInst, LoadIcon(0, IDI_SHIELD), LoadCursor(0, IDC_ARROW), CreateSolidBrush(RGB(24, 28, 32)), 0, L"MDGUI8" };
+WNDCLASSW wc = { 0, WndProc, 0, 0, hInst, LoadIcon(0, IDI_SHIELD), LoadCursor(0, IDC_ARROW), CreateSolidBrush(RGB(24, 28, 32)), 0, L"MDGUI9" };
 RegisterClassW(&wc);
-hWndMain = CreateWindowW(L"MDGUI8", L"Mamkin Defender v8.1 — Cyber Security Suite", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 820, 540, 0, 0, hInst, 0);
+hWndMain = CreateWindowW(L"MDGUI9", L"Mamkin Defender v9.0 — Cyber Security & Tools", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 880, 550, 0, 0, hInst, 0);
 ShowWindow(hWndMain, show);
 MSG msg;
 while (GetMessageW(&msg, 0, 0, 0)) {
