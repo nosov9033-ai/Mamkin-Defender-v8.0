@@ -72,8 +72,7 @@ void show_splash_screen(HINSTANCE hInst) {
     int sx = (GetSystemMetrics(SM_CXSCREEN) - sw) / 2;
     int sy = (GetSystemMetrics(SM_CYSCREEN) - sh) / 2;
 
-    HWND hSplash = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"MDSplash", L"", WS_POPUP | WS_BORDER,
-        sx, sy, sw, sh, NULL, NULL, hInst, NULL);
+    HWND hSplash = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"MDSplash", L"", WS_POPUP | WS_BORDER, sx, sy, sw, sh, NULL, NULL, hInst, NULL);
     HWND hBar = CreateWindowW(PROGRESS_CLASSW, NULL, WS_VISIBLE | WS_CHILD, 35, 175, sw - 70, 14, hSplash, NULL, hInst, NULL);
     SendMessageW(hBar, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
 
@@ -97,11 +96,9 @@ void show_splash_screen(HINSTANCE hInst) {
         RECT rcTop = { 0, 0, sw, 68 }; FillRect(hdc, &rcTop, brTop);
         RECT rcMid = { 1, 70, sw - 1, 165 };
         HBRUSH brBg = CreateSolidBrush(RGB(18, 22, 26)); FillRect(hdc, &rcMid, brBg); DeleteObject(brBg);
-
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(255, 255, 255)); SelectObject(hdc, fBig);
         TextOutW(hdc, 35, 20, L"MAMKIN DEFENDER v8.0", 20);
-
         SetTextColor(hdc, RGB(140, 230, 205)); SelectObject(hdc, fSm);
         const std::wstring& msg = stages[step / 26];
         TextOutW(hdc, 35, 115, msg.c_str(), (int)msg.size());
@@ -119,9 +116,7 @@ void toggle_fullscreen(HWND hwnd) {
         MONITORINFO mi = { sizeof(mi) };
         if (GetWindowPlacement(hwnd, &g_wpPrev) && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
             SetWindowLongW(hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
-            SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
-                mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
-                SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
             g_isFullscreen = true;
             SetWindowTextW(hBtnFull, L"Окно [F11]");
         }
@@ -138,19 +133,16 @@ void layout_controls(int w, int h) {
     if (w < 500 || h < 320) return;
     int pad = 20, innerW = w - pad * 2;
     MoveWindow(hStat, pad, 76, innerW, 22, TRUE);
-
     int y1 = 108, y2 = 152, bh = 36, gap = 8;
     int topW = (innerW - gap * 2) / 3;
     MoveWindow(hBtnFast, pad, y1, topW, bh, TRUE);
     MoveWindow(hBtnDeep, pad + topW + gap, y1, topW, bh, TRUE);
     MoveWindow(hBtnFld,  pad + (topW + gap) * 2, y1, innerW - (topW + gap) * 2, bh, TRUE);
-
     int botW = (innerW - gap * 3) / 4;
     MoveWindow(hBtnFil,  pad, y2, botW, bh, TRUE);
     MoveWindow(hBtnStp,  pad + botW + gap, y2, botW, bh, TRUE);
     MoveWindow(hBtnQrn,  pad + (botW + gap) * 2, y2, botW, bh, TRUE);
     MoveWindow(hBtnFull, pad + (botW + gap) * 3, y2, innerW - (botW + gap) * 3, bh, TRUE);
-
     MoveWindow(hCur, pad, 202, innerW, 20, TRUE);
     MoveWindow(hProg, pad, 228, innerW, 14, TRUE);
     MoveWindow(hList, pad, 254, innerW, h - 254 - pad, TRUE);
@@ -225,7 +217,7 @@ Verdict analyze_deep(const fs::path& p, bool fastMode) {
             if (*reinterpret_cast<uint32_t*>(hdr.data() + dos->e_lfanew) == IMAGE_NT_SIGNATURE) {
                 isPE = true;
                 auto* fh = reinterpret_cast<IMAGE_FILE_HEADER*>(hdr.data() + dos->e_lfanew + 4);
-size_t secOff = dos->e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + fh->SizeOfOptionalHeader;
+                size_t secOff = dos->e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + fh->SizeOfOptionalHeader;
 uint64_t maxEnd = 0;
 for (WORD i = 0; i < fh->NumberOfSections; ++i) {
 if (secOff + (i + 1) * sizeof(IMAGE_SECTION_HEADER) <= hdr.size()) {
