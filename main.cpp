@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <algorithm>
 
 namespace fs = std::filesystem;
 using ByteVec = std::vector<char>;
@@ -94,7 +95,7 @@ void show_splash_screen(HINSTANCE hInst) {
     UpdateWindow(hSplash);
 
     StrVec stages = {
-        L"Инициализация ядра ThreatSense v8.0...",
+        L"Инициализация ядра ThreatSense v8.1...",
         L"Загрузка сигнатурной базы SHA-256...",
         L"Подключение модуля проверки цифровых подписей...",
         L"Подготовка эвристического анализатора PE..."
@@ -108,12 +109,12 @@ void show_splash_screen(HINSTANCE hInst) {
         HBRUSH brBg = CreateSolidBrush(RGB(18, 22, 26)); FillRect(hdc, &rcMid, brBg); DeleteObject(brBg);
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(255, 255, 255)); SelectObject(hdc, fBig);
-        TextOutW(hdc, 35, 20, L"MAMKIN DEFENDER v8.0", 20);
+        TextOutW(hdc, 35, 20, L"MAMKIN DEFENDER v8.1", 20);
         SetTextColor(hdc, RGB(140, 230, 205)); SelectObject(hdc, fSm);
         const std::wstring& msg = stages[step / 26];
         TextOutW(hdc, 35, 115, msg.c_str(), (int)msg.size());
         ReleaseDC(hSplash, hdc);
-        Sleep(45);
+        Sleep(40);
     }
 
     DeleteObject(fBig); DeleteObject(fSm); DeleteObject(brTop);
@@ -159,14 +160,18 @@ void layout_controls(int w, int h) {
 }
 
 bool is_digitally_signed(const fs::path& p) {
-    WINTRUST_FILE_INFO fd = { sizeof(fd), p.c_str(), 0, 0 };
-    GUID pol = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    WINTRUST_DATA wd = { 0 };
-    wd.cbStruct = sizeof(wd); wd.dwUIChoice = WTD_UI_NONE;
-    wd.dwUnionChoice = WTD_CHOICE_FILE; wd.dwStateAction = WTD_STATEACTION_VERIFY; wd.pFile = &fd;
-    LONG st = WinVerifyTrust(NULL, &pol, &wd);
-    wd.dwStateAction = WTD_STATEACTION_CLOSE; WinVerifyTrust(NULL, &pol, &wd);
-    return st == ERROR_SUCCESS;
+    try {
+        WINTRUST_FILE_INFO fd = { sizeof(fd), p.c_str(), 0, 0 };
+        GUID pol = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+        WINTRUST_DATA wd = { 0 };
+        wd.cbStruct = sizeof(wd); wd.dwUIChoice = WTD_UI_NONE;
+        wd.dwUnionChoice = WTD_CHOICE_FILE; wd.dwStateAction = WTD_STATEACTION_VERIFY; wd.pFile = &fd;
+        LONG st = WinVerifyTrust(NULL, &pol, &wd);
+        wd.dwStateAction = WTD_STATEACTION_CLOSE; WinVerifyTrust(NULL, &pol, &wd);
+        return st == ERROR_SUCCESS;
+    } catch (...) {
+        return false;
+    }
 }
 
 fs::path modern_pick_dialog(HWND owner, bool pickFolder) {
@@ -190,44 +195,50 @@ fs::path modern_pick_dialog(HWND owner, bool pickFolder) {
 }
 
 std::string sha256_file(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return "";
-    HCRYPTPROV prov = 0; HCRYPTHASH hash = 0;
-    if (!CryptAcquireContext(&prov, 0, 0, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) return "";
-    if (!CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash)) { CryptReleaseContext(prov, 0); return ""; }
-    ByteVec buf(32768);
-    while (f.read(buf.data(), buf.size()) || f.gcount() > 0)
-        CryptHashData(hash, reinterpret_cast<BYTE*>(buf.data()), (DWORD)f.gcount(), 0);
-    std::array<BYTE, 32> raw = { 0 }; DWORD len = 32; std::string out;
-    if (CryptGetHashParam(hash, HP_HASHVAL, raw.data(), &len, 0)) {
-        const char hex[] = "0123456789abcdef";
-        for (DWORD i = 0; i < len; ++i) { out += hex[raw[i] >> 4]; out += hex[raw[i] & 15]; }
+    try {
+        std::ifstream f(p, std::ios::binary);
+        if (!f) return "";
+        HCRYPTPROV prov = 0; HCRYPTHASH hash = 0;
+        if (!CryptAcquireContext(&prov, 0, 0, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) return "";
+        if (!CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash)) { CryptReleaseContext(prov, 0); return ""; }
+        ByteVec buf(32768);
+        while (f.read(buf.data(), buf.size()) || f.gcount() > 0)
+            CryptHashData(hash, reinterpret_cast<BYTE*>(buf.data()), (DWORD)f.gcount(), 0);
+        std::array<BYTE, 32> raw = { 0 }; DWORD len = 32; std::string out;
+        if (CryptGetHashParam(hash, HP_HASHVAL, raw.data(), &len, 0)) {
+            const char hex[] = "0123456789abcdef";
+            for (DWORD i = 0; i < len; ++i) { out += hex[raw[i] >> 4]; out += hex[raw[i] & 15]; }
+        }
+        CryptDestroyHash(hash); CryptReleaseContext(prov, 0);
+        return out;
+    } catch (...) {
+        return "";
     }
-    CryptDestroyHash(hash); CryptReleaseContext(prov, 0);
-    return out;
 }
 
 Verdict analyze_deep(const fs::path& p, bool fastMode) {
     Verdict res;
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return res;
-    f.seekg(0, std::ios::end);
-    uint64_t fileSize = (uint64_t)f.tellg();
-    f.seekg(0, std::ios::beg);
-    if (fileSize == 0) return res;
-    if (fastMode && fileSize > 50ULL * 1024 * 1024) return res;
+    try {
+        std::ifstream f(p, std::ios::binary);
+        if (!f) return res;
+        f.seekg(0, std::ios::end);
+        uint64_t fileSize = (uint64_t)f.tellg();
+        f.seekg(0, std::ios::beg);
+        if (fileSize == 0) return res;
+        if (fastMode && fileSize > 50ULL * 1024 * 1024) return res;
 
-    bool isPE = false, hasOverlay = false;
-    if (fileSize > 512) {
-        ByteVec hdr(4096, 0);
-        f.read(hdr.data(), std::min<uint64_t>(fileSize, 4096));
-        f.clear(); f.seekg(0, std::ios::beg);
-        auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(hdr.data());
-        if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0 && (size_t)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS32) < hdr.size()) {
-            if (*reinterpret_cast<uint32_t*>(hdr.data() + dos->e_lfanew) == IMAGE_NT_SIGNATURE) {
-                isPE = true;
-                auto* fh = reinterpret_cast<IMAGE_FILE_HEADER*>(hdr.data() + dos->e_lfanew + 4);
-                size_t secOff = dos->e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + fh->SizeOfOptionalHeader;
+        bool isPE = false, hasOverlay = false;
+        if (fileSize > 512) {
+            ByteVec hdr(4096, 0);
+            f.read(hdr.data(), std::min<uint64_t>(fileSize, 4096));
+            f.clear(); f.seekg(0, std::ios::beg);
+            auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(hdr.data());
+            if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0 && (size_t)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS32) < hdr.size()) {
+
+if (reinterpret_cast<uint32_t>(hdr.data() + dos->e_lfanew) == IMAGE_NT_SIGNATURE) {
+isPE = true;
+auto* fh = reinterpret_cast<IMAGE_FILE_HEADER*>(hdr.data() + dos->e_lfanew + 4);
+size_t secOff = dos->e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + fh->SizeOfOptionalHeader;
 uint64_t maxEnd = 0;
 for (WORD i = 0; i < fh->NumberOfSections; ++i) {
 if (secOff + (i + 1) * sizeof(IMAGE_SECTION_HEADER) <= hdr.size()) {
@@ -266,11 +277,17 @@ if (res.score >= 80) {
 res.bad = true;
 res.name = (hasOverlay && isPE) ? (L"Win64/Packed." + tag + L".Gen") : (isPE ? (L"Win32/Heuristic." + tag) : (L"Script/Trojan." + tag));
 }
+} catch (...) {}
 return res;
 }
 void log_msg(const std::wstring& s) {
 int i = (int)SendMessageW(hList, LB_ADDSTRING, 0, (LPARAM)s.c_str());
 SendMessageW(hList, LB_SETTOPINDEX, i, 0);
+}
+bool is_system_trap_dir(const fs::path& dir) {
+std::wstring name = dir.filename().wstring();
+std::transform(name.begin(), name.end(), name.begin(), ::towlower);
+return (name == L"$recycle.bin" || name == L"system volume information" || name == L"winsxs" || name == L"config.msi");
 }
 void worker(ScanMode mode, fs::path customTarget) {
 g_threats.clear();
@@ -278,9 +295,12 @@ size_t cnt = 0, skippedSigned = 0;
 std::error_code ec;
 auto check = [&](const fs::path& p) {
 if (g_stop) return;
+try {
 if (fs::equivalent(p, g_selfExe, ec) || p.parent_path() == g_quarDir) return;
 cnt++;
+if (cnt % 5 == 1 || mode == MODE_CUSTOM_FILE) {
 PostMessageW(hWndMain, WM_UPD, cnt, (LPARAM)new std::wstring(L"Проверка [" + std::to_wstring(cnt) + L"]: " + p.filename().wstring()));
+}
 std::string h = sha256_file(p);
 if (!h.empty() && g_db.count(h)) {
 g_threats.push_back(p);
@@ -288,6 +308,7 @@ PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[Сигнатур
 return;
 }
 std::wstring ext = p.extension().wstring();
+std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
 if ((ext == L".exe" || ext == L".dll" || ext == L".sys") && is_digitally_signed(p)) {
 skippedSigned++;
 return;
@@ -297,20 +318,42 @@ if (v.bad) {
 g_threats.push_back(p);
 PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[" + v.name + L" | Риск: " + std::to_wstring(v.score) + L"] " + p.wstring()));
 }
+} catch (...) {}
 };
-auto scan_dir = [&](const fs::path& dir) {
-if (!fs::exists(dir, ec)) return;
-for (const auto& e : fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec)) {
+// Безопасный нерекурсивный обход папок (не падает на системных ссылках и правах доступа)
+auto scan_dir_safe = [&](const fs::path& rootDir) {
+if (!fs::exists(rootDir, ec)) return;
+PathVec stack;
+stack.push_back(rootDir);
+while (!stack.empty() && !g_stop) {
+fs::path current = stack.back();
+stack.pop_back();
+try {
+DWORD attrs = GetFileAttributesW(current.c_str());
+if (attrs == INVALID_FILE_ATTRIBUTES) continue;
+if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) continue; // Пропускаем символические ссылки/ловушки Windows
+if (is_system_trap_dir(current)) continue;
+for (fs::directory_iterator it(current, fs::directory_options::skip_permission_denied, ec);
+!ec && it != fs::directory_iterator(); it.increment(ec)) {
 if (g_stop) break;
-if (e.is_regular_file(ec)) check(e.path());
+std::error_code itemEc;
+if (it->is_symlink(itemEc)) continue;
+if (it->is_directory(itemEc)) {
+stack.push_back(it->path());
+} else if (it->is_regular_file(itemEc)) {
+check(it->path());
+}
+}
+} catch (...) {}
 }
 };
+try {
 if (mode == MODE_FAST) {
 const wchar_t* up = _wgetenv(L"USERPROFILE");
 fs::path userDir = up ? fs::path(up) : fs::path(std::wstring(L"C:") + SLASH_W);
-scan_dir(userDir / L"Downloads");
-scan_dir(userDir / L"Desktop");
-scan_dir(fs::temp_directory_path(ec));
+scan_dir_safe(userDir / L"Downloads");
+scan_dir_safe(userDir / L"Desktop");
+scan_dir_safe(fs::temp_directory_path(ec));
 } else if (mode == MODE_DEEP) {
 for (wchar_t drv = L'C'; drv <= L'Z'; ++drv) {
 if (g_stop) break;
@@ -318,14 +361,15 @@ std::wstring root = std::wstring(1, drv) + L":" + SLASH_W;
 UINT type = GetDriveTypeW(root.c_str());
 if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE) {
 PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[Глубокая проверка] Сканирование диска " + root));
-scan_dir(root);
+scan_dir_safe(root);
 }
 }
 } else if (mode == MODE_CUSTOM_DIR) {
-scan_dir(customTarget);
+scan_dir_safe(customTarget);
 } else if (mode == MODE_CUSTOM_FILE) {
 check(customTarget);
 }
+} catch (...) {}
 if (skippedSigned > 0)
 PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[Белый список] Проверено доверенных подписанных файлов: " + std::to_wstring(skippedSigned)));
 PostMessageW(hWndMain, WM_DONE, cnt, g_threats.size());
@@ -353,7 +397,7 @@ hFntTitle = CreateFontW(23, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CL
 hFntSub = CreateFontW(14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
 hFntBold = CreateFontW(15, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
 hFntNorm = CreateFontW(15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-std::wstring st = L"Защита активна  |  ThreatSense v8.0  |  База: " + std::to_wstring(g_db.size()) + L" + Белый список подписей";
+std::wstring st = L"Защита активна  |  ThreatSense v8.1  |  База: " + std::to_wstring(g_db.size()) + L" + Белый список подписей";
 hStat = CreateWindowW(L"STATIC", st.c_str(), WS_VISIBLE | WS_CHILD, 20, 76, 760, 22, hwnd, (HMENU)ID_STATUS, 0, 0);
 hBtnFast = CreateWindowW(L"BUTTON", L"Быстрая проверка", WS_VISIBLE | WS_CHILD, 20, 108, 240, 36, hwnd, (HMENU)ID_BTN_FAST, 0, 0);
 hBtnDeep = CreateWindowW(L"BUTTON", L"Глубокая проверка (Все диски)", WS_VISIBLE | WS_CHILD, 268, 108, 250, 36, hwnd, (HMENU)ID_BTN_DEEP, 0, 0);
@@ -367,7 +411,7 @@ hProg = CreateWindowW(PROGRESS_CLASSW, 0, WS_VISIBLE | WS_CHILD | PBS_MARQUEE, 2
 hList = CreateWindowW(L"LISTBOX", 0, WS_VISIBLE | WS_CHILD | WS_BORDER | WS_VSCROLL | WS_HSCROLL, 20, 254, 760, 230, hwnd, (HMENU)ID_LIST, 0, 0);
 HwndVec ctrls = { hStat, hBtnFast, hBtnDeep, hBtnFld, hBtnFil, hBtnStp, hBtnQrn, hBtnFull, hCur, hList };
 for (HWND c : ctrls) SendMessageW(c, WM_SETFONT, (WPARAM)hFntBold, 1);
-log_msg(L"Система загружена. Доступны Быстрая, Глубокая и Выборочная проверки.");
+log_msg(L"Система загружена. Стабильный движок глубокого обхода дисков активен.");
 } else if (m == WM_SIZE) {
 RECT rc; GetClientRect(hwnd, &rc);
 layout_controls(rc.right, rc.bottom);
@@ -378,7 +422,7 @@ RECT rcClient; GetClientRect(hwnd, &rcClient);
 RECT rcHead = { 0, 0, rcClient.right, 64 }; FillRect(hdc, &rcHead, hBrHead);
 SetBkMode(hdc, TRANSPARENT);
 SetTextColor(hdc, RGB(255, 255, 255)); SelectObject(hdc, hFntTitle);
-TextOutW(hdc, 20, 12, L"MAMKIN DEFENDER  |  Cyber Security Suite v8.0", 45);
+TextOutW(hdc, 20, 12, L"MAMKIN DEFENDER  |  Cyber Security Suite v8.1", 45);
 SetTextColor(hdc, RGB(180, 235, 225)); SelectObject(hdc, hFntSub);
 TextOutW(hdc, 20, 40, L"Быстрое и глубокое сканирование • ThreatSense PE-анализ • Белый список подписей", 79);
 EndPaint(hwnd, &ps);
@@ -448,7 +492,7 @@ std::ifstream dbFile("bases.db"); std::string line;
 while (std::getline(dbFile, line)) if (line.size() == 64) g_db.insert(line);
 WNDCLASSW wc = { 0, WndProc, 0, 0, hInst, LoadIcon(0, IDI_SHIELD), LoadCursor(0, IDC_ARROW), CreateSolidBrush(RGB(24, 28, 32)), 0, L"MDGUI8" };
 RegisterClassW(&wc);
-hWndMain = CreateWindowW(L"MDGUI8", L"Mamkin Defender v8.0 — Cyber Security Suite", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 820, 540, 0, 0, hInst, 0);
+hWndMain = CreateWindowW(L"MDGUI8", L"Mamkin Defender v8.1 — Cyber Security Suite", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 820, 540, 0, 0, hInst, 0);
 ShowWindow(hWndMain, show);
 MSG msg;
 while (GetMessageW(&msg, 0, 0, 0)) {
