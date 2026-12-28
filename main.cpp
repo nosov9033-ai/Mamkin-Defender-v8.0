@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <wincrypt.h>
 #include <string>
 #include <vector>
@@ -12,7 +13,6 @@
 #include <thread>
 #include <atomic>
 #include <cmath>
-#include <cstring>
 
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "shell32.lib")
@@ -28,17 +28,8 @@ enum {
     WM_UPD = WM_USER + 1, WM_DONE, WM_ALERT
 };
 
-struct HeuristicRule {
-    std::string pattern;
-    int score;
-    std::wstring tag;
-};
-
-struct ScanVerdict {
-    bool malicious = false;
-    int riskScore = 0;
-    std::wstring detectionName;
-};
+struct Rule { std::string pat; int score; std::wstring tag; };
+struct Verdict { bool bad = false; int score = 0; std::wstring name; };
 
 HWND hWndMain, hProg, hList, hStat, hCur, hBtnFld, hBtnFil, hBtnStp, hBtnQrn;
 HFONT hFntTitle, hFntBold, hFntNorm;
@@ -47,8 +38,7 @@ std::unordered_set<std::string> g_db;
 std::vector<fs::path> g_threats;
 std::atomic<bool> g_busy(false), g_stop(false);
 
-// Бальная матрица эвристики (принцип ESET ThreatSense)
-const std::vector<HeuristicRule> g_rules = {
+const std::vector<Rule> g_rules = {
     {"CreateRemoteThread", 60, L"ProcessInjection"},
     {"WriteProcessMemory", 50, L"MemoryPatch"},
     {"VirtualAllocEx", 45, L"RemoteAlloc"},
@@ -64,11 +54,35 @@ const std::vector<HeuristicRule> g_rules = {
     {"IsDebuggerPresent", 30, L"AntiDebug"},
     {"vssadmin", 65, L"ShadowDelete"},
     {"powershell", 35, L"ScriptHost"},
-    {"PyInstaller", 40, L"PackedPython"},
+    {"PyInstaller", 45, L"PackedPython"},
     {"MEI\014\013\012\013\012", 55, L"PyInstallerOverlay"},
     {"UPX0", 45, L"UPXPacked"},
     {"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR", 100, L"EICAR-Test-File"}
 };
+
+fs::path modern_pick_dialog(HWND owner, bool pickFolder) {
+    fs::path result;
+    IFileOpenDialog* pDlg = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, NULL, CLSCTX_ALL, IID_IFileOpenDialog, reinterpret_cast<void**>(&pDlg)))) {
+        DWORD opts = 0;
+        pDlg->GetOptions(&opts);
+        pDlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | (pickFolder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
+        pDlg->SetTitle(pickFolder ? L"Выберите папку или диск" : L"Выберите файл для проверки");
+        if (SUCCEEDED(pDlg->Show(owner))) {
+            IShellItem* pItem = nullptr;
+            if (SUCCEEDED(pDlg->GetResult(&pItem))) {
+                PWSTR pszPath = nullptr;
+                if (SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszPath))) {
+                    result = pszPath;
+                    CoTaskMemFree(pszPath);
+                }
+                pItem->Release();
+            }
+        }
+        pDlg->Release();
+    }
+    return result;
+}
 
 std::string sha256_file(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
@@ -88,109 +102,67 @@ std::string sha256_file(const fs::path& p) {
     return out;
 }
 
-double calc_entropy(const uint64_t freq[256], uint64_t totalBytes) {
-    if (totalBytes == 0) return 0.0;
-    double ent = 0.0;
-    for (int i = 0; i < 256; ++i) {
-        if (freq[i] > 0) {
-            double p = (double)freq[i] / (double)totalBytes;
-            ent -= p * std::log2(p);
-        }
-    }
-    return ent;
-}
-
-// Глубокий анализ PE-заголовков, энтропии и потоковый поиск сигнатур по всему файлу
-ScanVerdict analyze_deep(const fs::path& p) {
-    ScanVerdict res;
+Verdict analyze_deep(const fs::path& p) {
+    Verdict res;
     std::ifstream f(p, std::ios::binary);
     if (!f) return res;
-
     f.seekg(0, std::ios::end);
     uint64_t fileSize = (uint64_t)f.tellg();
     f.seekg(0, std::ios::beg);
     if (fileSize == 0) return res;
 
-    // 1. Проверка PE-заголовка и поиск скрытого Overlay
-    bool isPE = false;
-    bool hasOverlay = false;
+    bool isPE = false, hasOverlay = false;
     if (fileSize > 512) {
         std::vector<char> hdr(4096, 0);
         f.read(hdr.data(), std::min<uint64_t>(fileSize, 4096));
-        f.clear();
-        f.seekg(0, std::ios::beg);
-
+        f.clear(); f.seekg(0, std::ios::beg);
         auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(hdr.data());
         if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0 && (size_t)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS32) < hdr.size()) {
-            uint32_t peSig = *reinterpret_cast<uint32_t*>(hdr.data() + dos->e_lfanew);
-            if (peSig == IMAGE_NT_SIGNATURE) {
+            if (*reinterpret_cast<uint32_t*>(hdr.data() + dos->e_lfanew) == IMAGE_NT_SIGNATURE) {
                 isPE = true;
-                auto* fileHdr = reinterpret_cast<IMAGE_FILE_HEADER*>(hdr.data() + dos->e_lfanew + 4);
-                size_t secOffset = dos->e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + fileHdr->SizeOfOptionalHeader;
-                uint64_t maxSecEnd = 0;
-                for (WORD i = 0; i < fileHdr->NumberOfSections; ++i) {
-                    if (secOffset + (i + 1) * sizeof(IMAGE_SECTION_HEADER) <= hdr.size()) {
-                        auto* sec = reinterpret_cast<IMAGE_SECTION_HEADER*>(hdr.data() + secOffset + i * sizeof(IMAGE_SECTION_HEADER));
+                auto* fh = reinterpret_cast<IMAGE_FILE_HEADER*>(hdr.data() + dos->e_lfanew + 4);
+                size_t secOff = dos->e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + fh->SizeOfOptionalHeader;
+                uint64_t maxEnd = 0;
+                for (WORD i = 0; i < fh->NumberOfSections; ++i) {
+                    if (secOff + (i + 1) * sizeof(IMAGE_SECTION_HEADER) <= hdr.size()) {
+                        auto* sec = reinterpret_cast<IMAGE_SECTION_HEADER*>(hdr.data() + secOff + i * sizeof(IMAGE_SECTION_HEADER));
                         uint64_t end = (uint64_t)sec->PointerToRawData + (uint64_t)sec->SizeOfRawData;
-                        if (end > maxSecEnd) maxSecEnd = end;
+                        if (end > maxEnd) maxEnd = end;
                     }
                 }
-                if (maxSecEnd > 0 && fileSize > maxSecEnd + 65536) {
-                    hasOverlay = true;
-                    res.riskScore += 45;
-                }
+                if (maxEnd > 0 && fileSize > maxEnd + 65536) { hasOverlay = true; res.score += 50; }
             }
         }
     }
 
-    // 2. Потоковое чтение всего файла с перекрытием буфера (без лимита на размер)
     uint64_t freq[256] = { 0 };
-    std::vector<bool> matched(g_rules.size(), false);
-    std::wstring primaryTag = L"Suspicious";
-    int maxRuleScore = 0;
-
-    const size_t CHUNK = 262144; // 256 КБ
+    std::vector<bool> hit(g_rules.size(), false);
+    std::wstring tag = L"Suspicious";
+    int maxSc = 0;
     std::string overlap;
-    std::vector<char> buf(CHUNK);
+    std::vector<char> buf(262144);
 
-    while (f.read(buf.data(), CHUNK) || f.gcount() > 0) {
+    while (f.read(buf.data(), buf.size()) || f.gcount() > 0) {
         size_t got = (size_t)f.gcount();
         for (size_t i = 0; i < got; ++i) freq[(unsigned char)buf[i]]++;
-
-        std::string window = overlap;
-        window.append(buf.data(), got);
-
+        std::string win = overlap; win.append(buf.data(), got);
         for (size_t r = 0; r < g_rules.size(); ++r) {
-            if (!matched[r] && window.find(g_rules[r].pattern) != std::string::npos) {
-                matched[r] = true;
-                res.riskScore += g_rules[r].score;
-                if (g_rules[r].score > maxRuleScore) {
-                    maxRuleScore = g_rules[r].score;
-                    primaryTag = g_rules[r].tag;
-                }
+            if (!hit[r] && win.find(g_rules[r].pat) != std::string::npos) {
+                hit[r] = true; res.score += g_rules[r].score;
+                if (g_rules[r].score > maxSc) { maxSc = g_rules[r].score; tag = g_rules[r].tag; }
             }
         }
-        if (window.size() > 128) overlap = window.substr(window.size() - 128);
-        else overlap = window;
+        overlap = (win.size() > 128) ? win.substr(win.size() - 128) : win;
     }
 
-    // 3. Оценка энтропии (выявление крипторов и упаковки)
-    double entropy = calc_entropy(freq, fileSize);
-    if (isPE && entropy > 7.15) {
-        res.riskScore += 40;
-        if (maxRuleScore < 40) primaryTag = L"HighEntropy.Cryptor";
+    double ent = 0.0;
+    for (int i = 0; i < 256; ++i) {
+        if (freq[i] > 0) { double pr = (double)freq[i] / (double)fileSize; ent -= pr * std::log2(pr); }
     }
-
-    // 4. Итоговый вердикт по порогу ThreatSense (>= 85 баллов)
-    if (res.riskScore >= 85) {
-        res.malicious = true;
-        if (hasOverlay && isPE) {
-            res.detectionName = L"Win64/Packed." + primaryTag + L".Gen";
-        } else if (isPE) {
-            res.detectionName = L"Win32/Heuristic." + primaryTag;
-        } else {
-            res.detectionName = L"Script/Trojan." + primaryTag;
-        }
+    if (isPE && ent > 7.1) { res.score += 45; if (maxSc < 45) tag = L"Packed.Cryptor"; }
+    if (res.score >= 80) {
+        res.bad = true;
+        res.name = (hasOverlay && isPE) ? (L"Win64/Packed." + tag + L".Gen") : (isPE ? (L"Win32/Heuristic." + tag) : (L"Script/Trojan." + tag));
     }
     return res;
 }
@@ -206,20 +178,17 @@ void worker(fs::path target, bool dir) {
     auto check = [&](const fs::path& p) {
         if (g_stop) return;
         cnt++;
-        PostMessageW(hWndMain, WM_UPD, cnt, (LPARAM)new std::wstring(L"Глубокий анализ: " + p.filename().wstring()));
-
+        PostMessageW(hWndMain, WM_UPD, cnt, (LPARAM)new std::wstring(L"Анализ: " + p.filename().wstring()));
         std::string h = sha256_file(p);
         if (!h.empty() && g_db.count(h)) {
             g_threats.push_back(p);
             PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[Сигнатура SHA-256] " + p.wstring()));
             return;
         }
-
-        ScanVerdict v = analyze_deep(p);
-        if (v.malicious) {
+        Verdict v = analyze_deep(p);
+        if (v.bad) {
             g_threats.push_back(p);
-            std::wstring alert = L"[" + v.detectionName + L" | Риск: " + std::to_wstring(v.riskScore) + L"] " + p.wstring();
-            PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(alert));
+            PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[" + v.name + L" | Риск: " + std::to_wstring(v.score) + L"] " + p.wstring()));
         }
     };
     if (dir) {
@@ -237,7 +206,7 @@ void run_scan(const fs::path& p, bool dir) {
     EnableWindow(hBtnFld, FALSE); EnableWindow(hBtnFil, FALSE);
     EnableWindow(hBtnQrn, FALSE); EnableWindow(hBtnStp, TRUE);
     SendMessageW(hList, LB_RESETCONTENT, 0, 0);
-    log_msg(L"ThreatSense Engine: Запуск глубокого сканирования -> " + p.wstring());
+    log_msg(L"ThreatSense Engine: Проверка -> " + p.wstring());
     SetWindowTextW(hStat, L"Статус: Работает эвристический анализатор...");
     SendMessageW(hProg, PBM_SETMARQUEE, TRUE, 25);
     std::thread(worker, p, dir).detach();
@@ -245,19 +214,19 @@ void run_scan(const fs::path& p, bool dir) {
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_CREATE) {
-        hBrHead = CreateSolidBrush(RGB(0, 121, 107)); // Фирменный бирюзово-зеленый ESET
+        hBrHead = CreateSolidBrush(RGB(0, 121, 107));
         hBrBg = CreateSolidBrush(RGB(244, 247, 247));
         hFntTitle = CreateFontW(22, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
         hFntBold = CreateFontW(16, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
         hFntNorm = CreateFontW(15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
 
-        std::wstring st = L"Защита активна  |  Ядро: ThreatSense Heuristic v6.0  |  База: " + std::to_wstring(g_db.size());
+        std::wstring st = L"Защита активна  |  Ядро: ThreatSense Heuristic v6.4  |  База: " + std::to_wstring(g_db.size());
         hStat = CreateWindowW(L"STATIC", st.c_str(), WS_VISIBLE | WS_CHILD, 20, 75, 650, 22, hwnd, (HMENU)ID_STATUS, 0, 0);
         hBtnFld = CreateWindowW(L"BUTTON", L"Выбрать папку...", WS_VISIBLE | WS_CHILD, 20, 110, 165, 36, hwnd, (HMENU)ID_BTN_FOLDER, 0, 0);
-hBtnFil = CreateWindowW(L"BUTTON", L"Проверить файл...", WS_VISIBLE | WS_CHILD, 195, 110, 165, 36, hwnd, (HMENU)ID_BTN_FILE, 0, 0);
-hBtnStp = CreateWindowW(L"BUTTON", L"Остановить", WS_VISIBLE | WS_CHILD | WS_DISABLED, 370, 110, 120, 36, hwnd, (HMENU)ID_BTN_STOP, 0, 0);
+        hBtnFil = CreateWindowW(L"BUTTON", L"Проверить файл...", WS_VISIBLE | WS_CHILD, 195, 110, 165, 36, hwnd, (HMENU)ID_BTN_FILE, 0, 0);
+        hBtnStp = CreateWindowW(L"BUTTON", L"Остановить", WS_VISIBLE | WS_CHILD | WS_DISABLED, 370, 110, 120, 36, hwnd, (HMENU)ID_BTN_STOP, 0, 0);
 hBtnQrn = CreateWindowW(L"BUTTON", L"В карантин", WS_VISIBLE | WS_CHILD | WS_DISABLED, 500, 110, 160, 36, hwnd, (HMENU)ID_BTN_QUAR, 0, 0);
-hCur = CreateWindowW(L"STATIC", L"Ожидание выбора объекта для глубокого анализа", WS_VISIBLE | WS_CHILD | SS_PATHELLIPSIS, 20, 160, 640, 20, hwnd, (HMENU)ID_CURFILE, 0, 0);
+hCur = CreateWindowW(L"STATIC", L"Ожидание выбора объекта", WS_VISIBLE | WS_CHILD | SS_PATHELLIPSIS, 20, 160, 640, 20, hwnd, (HMENU)ID_CURFILE, 0, 0);
 hProg = CreateWindowW(PROGRESS_CLASSW, 0, WS_VISIBLE | WS_CHILD | PBS_MARQUEE, 20, 185, 640, 18, hwnd, (HMENU)ID_PROGRESS, 0, 0);
 hList = CreateWindowW(L"LISTBOX", 0, WS_VISIBLE | WS_CHILD | WS_BORDER | WS_VSCROLL | WS_HSCROLL, 20, 215, 640, 210, hwnd, (HMENU)ID_LIST, 0, 0);
 SendMessageW(hStat, WM_SETFONT, (WPARAM)hFntBold, 1);
@@ -267,13 +236,13 @@ SendMessageW(hBtnStp, WM_SETFONT, (WPARAM)hFntNorm, 1);
 SendMessageW(hBtnQrn, WM_SETFONT, (WPARAM)hFntBold, 1);
 SendMessageW(hCur, WM_SETFONT, (WPARAM)hFntNorm, 1);
 SendMessageW(hList, WM_SETFONT, (WPARAM)hFntNorm, 1);
-log_msg(L"Модули PE-анализа, энтропии и сигнатур загружены.");
+log_msg(L"Модули PE-анализа, энтропии и карантина готовы.");
 } else if (m == WM_PAINT) {
 PAINTSTRUCT ps; HDC hdc = BeginPaint(hwnd, &ps);
 RECT rc = { 0, 0, 700, 60 }; FillRect(hdc, &rc, hBrHead);
 SetBkMode(hdc, TRANSPARENT); SetTextColor(hdc, RGB(255, 255, 255));
 SelectObject(hdc, hFntTitle);
-TextOutW(hdc, 20, 17, L"MAMKIN DEFENDER  |  ThreatSense Engine v6.0", 43);
+TextOutW(hdc, 20, 17, L"MAMKIN DEFENDER  |  ThreatSense Engine v6.4", 43);
 EndPaint(hwnd, &ps);
 } else if (m == WM_CTLCOLORSTATIC) {
 SetBkColor((HDC)wp, RGB(244, 247, 247));
@@ -281,30 +250,29 @@ return (INT_PTR)hBrBg;
 } else if (m == WM_COMMAND) {
 int id = LOWORD(wp);
 if (id == ID_BTN_FOLDER && !g_busy) {
-BROWSEINFOW bi = { hwnd, 0, 0, L"Выберите папку или диск:", BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON };
-if (LPITEMIDLIST pidl = SHBrowseForFolderW(&bi)) {
-wchar_t path[MAX_PATH];
-if (SHGetPathFromIDListW(pidl, path)) run_scan(path, true);
-CoTaskMemFree(pidl);
-}
+fs::path p = modern_pick_dialog(hwnd, true);
+if (!p.empty()) run_scan(p, true);
 } else if (id == ID_BTN_FILE && !g_busy) {
-wchar_t fn[MAX_PATH] = { 0 };
-OPENFILENAMEW ofn = { sizeof(ofn), hwnd, 0, L"Все файлы (.)\0*.\0", 0, 0, 0, fn, MAX_PATH, 0, 0, 0, 0, OFN_FILEMUSTEXIST };
-if (GetOpenFileNameW(&ofn)) run_scan(fn, false);
+fs::path p = modern_pick_dialog(hwnd, false);
+if (!p.empty()) run_scan(p, false);
 } else if (id == ID_BTN_STOP && g_busy) {
 g_stop = true;
 } else if (id == ID_BTN_QUAR && !g_threats.empty()) {
-std::error_code ec; fs::create_directories("Quarantine", ec);
-size_t mv = 0;
+wchar_t exePath[MAX_PATH]; GetModuleFileNameW(NULL, exePath, MAX_PATH);
+fs::path qdir = fs::path(exePath).parent_path() / "Quarantine";
+std::error_code ec; fs::create_directories(qdir, ec);
 for (const auto& t : g_threats) {
-fs::rename(t, fs::path("Quarantine") / (t.filename().wstring() + L".quar"), ec);
-if (!ec) { mv++; log_msg(L"[КАРАНТИН] " + t.filename().wstring()); }
+fs::path dest = qdir / (t.filename().wstring() + L".quar");
+if (MoveFileExW(t.c_str(), dest.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_REPLACE_EXISTING))
+log_msg(L"[КАРАНТИН] Изолирован: " + t.filename().wstring());
+else
+log_msg(L"[ОШИБКА] Нет доступа: " + t.filename().wstring());
 }
 g_threats.clear(); EnableWindow(hBtnQrn, FALSE);
-MessageBoxW(hwnd, (L"Изолировано объектов: " + std::to_wstring(mv)).c_str(), L"Mamkin Defender", MB_OK | MB_ICONINFORMATION);
+ShellExecuteW(NULL, L"open", qdir.c_str(), NULL, NULL, SW_SHOWDEFAULT);
 }
 } else if (m == WM_UPD) {
-auto s = (std::wstring*)lp; SetWindowTextW(hCur, s->c_str()); delete s;
+auto* s = (std::wstring*)lp; SetWindowTextW(hCur, s->c_str()); delete s;
 } else if (m == WM_ALERT) {
 auto* s = (std::wstring*)lp; log_msg(*s); delete s;
 } else if (m == WM_DONE) {
@@ -329,7 +297,7 @@ std::ifstream dbFile("bases.db"); std::string line;
 while (std::getline(dbFile, line)) if (line.size() == 64) g_db.insert(line);
 WNDCLASSW wc = { 0, WndProc, 0, 0, hInst, LoadIcon(0, IDI_SHIELD), LoadCursor(0, IDC_ARROW), CreateSolidBrush(RGB(244, 247, 247)), 0, L"MDGUI" };
 RegisterClassW(&wc);
-hWndMain = CreateWindowW(L"MDGUI", L"Mamkin Defender v6.0 — ThreatSense Edition", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, 695, 480, 0, 0, hInst, 0);
+hWndMain = CreateWindowW(L"MDGUI", L"Mamkin Defender v6.4 — ThreatSense Edition", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, 695, 480, 0, 0, hInst, 0);
 ShowWindow(hWndMain, show);
 MSG msg;
 while (GetMessageW(&msg, 0, 0, 0)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
