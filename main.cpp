@@ -18,14 +18,12 @@
 #include <cmath>
 #include <cstdlib>
 
-#pragma comment(lib, "advapi32.lib")
-#pragma comment(lib, "shell32.lib")
-#pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "comctl32.lib")
-#pragma comment(lib, "gdi32.lib")
-#pragma comment(lib, "wintrust.lib")
-
 namespace fs = std::filesystem;
+using ByteVec = std::vector<char>;
+using BoolVec = std::vector<bool>;
+using HwndVec = std::vector<HWND>;
+using StrVec  = std::vector<std::wstring>;
+using PathVec = std::vector<fs::path>;
 
 enum {
     ID_BTN_FAST = 101, ID_BTN_DEEP, ID_BTN_FOLDER, ID_BTN_FILE, ID_BTN_STOP, ID_BTN_QUAR, ID_BTN_FULL,
@@ -41,7 +39,7 @@ HWND hWndMain, hProg, hList, hStat, hCur, hBtnFast, hBtnDeep, hBtnFld, hBtnFil, 
 HFONT hFntTitle, hFntSub, hFntBold, hFntNorm;
 HBRUSH hBrHead, hBrBg, hBrList;
 std::unordered_set<std::string> g_db;
-std::vector<fs::path> g_threats;
+PathVec g_threats;
 std::atomic<bool> g_busy(false), g_stop(false);
 fs::path g_selfExe, g_quarDir;
 bool g_isFullscreen = false;
@@ -83,7 +81,7 @@ void show_splash_screen(HINSTANCE hInst) {
     ShowWindow(hSplash, SW_SHOW);
     UpdateWindow(hSplash);
 
-    const std::vector<std::wstring> stages = {
+    StrVec stages = {
         L"Инициализация ядра ThreatSense v8.0...",
         L"Загрузка сигнатурной базы SHA-256...",
         L"Подключение модуля проверки цифровых подписей...",
@@ -185,7 +183,7 @@ std::string sha256_file(const fs::path& p) {
     HCRYPTPROV prov = 0; HCRYPTHASH hash = 0;
     if (!CryptAcquireContext(&prov, 0, 0, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) return "";
     if (!CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash)) { CryptReleaseContext(prov, 0); return ""; }
-    std::vector<char> buf(32768);
+    ByteVec buf(32768);
     while (f.read(buf.data(), buf.size()) || f.gcount() > 0)
         CryptHashData(hash, reinterpret_cast<BYTE*>(buf.data()), (DWORD)f.gcount(), 0);
     std::array<BYTE, 32> raw = { 0 }; DWORD len = 32; std::string out;
@@ -209,7 +207,7 @@ Verdict analyze_deep(const fs::path& p, bool fastMode) {
 
     bool isPE = false, hasOverlay = false;
     if (fileSize > 512) {
-        std::vector<char> hdr(4096, 0);
+        ByteVec hdr(4096, 0);
         f.read(hdr.data(), std::min<uint64_t>(fileSize, 4096));
         f.clear(); f.seekg(0, std::ios::beg);
         auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(hdr.data());
@@ -218,8 +216,9 @@ Verdict analyze_deep(const fs::path& p, bool fastMode) {
                 isPE = true;
                 auto* fh = reinterpret_cast<IMAGE_FILE_HEADER*>(hdr.data() + dos->e_lfanew + 4);
                 size_t secOff = dos->e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + fh->SizeOfOptionalHeader;
-uint64_t maxEnd = 0;
-for (WORD i = 0; i < fh->NumberOfSections; ++i) {
+                uint64_t maxEnd = 0;
+                for (WORD i = 0; i < fh->NumberOfSections; ++i) {
+Используйте код с осторожностью.
 if (secOff + (i + 1) * sizeof(IMAGE_SECTION_HEADER) <= hdr.size()) {
 auto* sec = reinterpret_cast<IMAGE_SECTION_HEADER*>(hdr.data() + secOff + i * sizeof(IMAGE_SECTION_HEADER));
 uint64_t end = (uint64_t)sec->PointerToRawData + (uint64_t)sec->SizeOfRawData;
@@ -231,11 +230,11 @@ if (maxEnd > 0 && fileSize > maxEnd + 65536) { hasOverlay = true; res.score += 5
 }
 }
 std::array<uint64_t, 256> freq = { 0 };
-std::vector hit(g_rules.size(), false);
+BoolVec hit(g_rules.size(), false);
 std::wstring tag = L"Suspicious";
 int maxSc = 0;
 std::string overlap;
-std::vector buf(262144);
+ByteVec buf(262144);
 while (f.read(buf.data(), buf.size()) || f.gcount() > 0) {
 size_t got = (size_t)f.gcount();
 for (size_t i = 0; i < got; ++i) freq[(unsigned char)buf[i]]++;
@@ -297,14 +296,14 @@ if (e.is_regular_file(ec)) check(e.path());
 };
 if (mode == MODE_FAST) {
 const wchar_t* up = _wgetenv(L"USERPROFILE");
-fs::path userDir = up ? fs::path(up) : fs::path(L"C:\");
+fs::path userDir = up ? fs::path(up) : fs::path(L"C:" L"\");
 scan_dir(userDir / L"Downloads");
 scan_dir(userDir / L"Desktop");
 scan_dir(fs::temp_directory_path(ec));
 } else if (mode == MODE_DEEP) {
 for (wchar_t drv = L'C'; drv <= L'Z'; ++drv) {
 if (g_stop) break;
-std::wstring root = std::wstring(1, drv) + L":\";
+std::wstring root = std::wstring(1, drv) + L":" + L"\";
 UINT type = GetDriveTypeW(root.c_str());
 if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE) {
 PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[Глубокая проверка] Сканирование диска " + root));
@@ -355,7 +354,7 @@ hBtnFull = CreateWindowW(L"BUTTON", L"Экран [F11]", WS_VISIBLE | WS_CHILD, 
 hCur = CreateWindowW(L"STATIC", L"Выберите тип проверки или нажмите F11 для полноэкранного режима.", WS_VISIBLE | WS_CHILD | SS_PATHELLIPSIS, 20, 202, 760, 20, hwnd, (HMENU)ID_CURFILE, 0, 0);
 hProg = CreateWindowW(PROGRESS_CLASSW, 0, WS_VISIBLE | WS_CHILD | PBS_MARQUEE, 20, 228, 760, 14, hwnd, (HMENU)ID_PROGRESS, 0, 0);
 hList = CreateWindowW(L"LISTBOX", 0, WS_VISIBLE | WS_CHILD | WS_BORDER | WS_VSCROLL | WS_HSCROLL, 20, 254, 760, 230, hwnd, (HMENU)ID_LIST, 0, 0);
-std::vector ctrls = { hStat, hBtnFast, hBtnDeep, hBtnFld, hBtnFil, hBtnStp, hBtnQrn, hBtnFull, hCur, hList };
+HwndVec ctrls = { hStat, hBtnFast, hBtnDeep, hBtnFld, hBtnFil, hBtnStp, hBtnQrn, hBtnFull, hCur, hList };
 for (HWND c : ctrls) SendMessageW(c, WM_SETFONT, (WPARAM)hFntBold, 1);
 log_msg(L"Система загружена. Доступны Быстрая, Глубокая и Выборочная проверки.");
 } else if (m == WM_SIZE) {
