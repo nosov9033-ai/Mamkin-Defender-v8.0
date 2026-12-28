@@ -39,6 +39,8 @@ using PathVec = std::vector<fs::path>;
 using RuleVec = std::vector<Rule>;
 using AppVec  = std::vector<AppEntry>;
 using GameVec = std::vector<GameObj>;
+using StrSet  = std::unordered_set<std::string>;
+using WStrSet = std::unordered_set<std::wstring>;
 
 enum {
     ID_BTN_FAST = 101, ID_BTN_DEEP, ID_BTN_FOLDER, ID_BTN_FILE,
@@ -54,7 +56,7 @@ HWND hWndMain, hProg, hList, hStat, hCur;
 HWND hBtnFast, hBtnDeep, hBtnFld, hBtnFil, hBtnStp, hBtnQrn, hBtnUninst, hBtnGame, hBtnFull;
 HFONT hFntTitle, hFntSub, hFntBold, hFntNorm;
 HBRUSH hBrHead, hBrBg, hBrList;
-std::unordered_set<std::string> g_db;
+StrSet g_db;
 PathVec g_threats;
 AppVec g_apps;
 GameVec g_objs;
@@ -67,7 +69,6 @@ WINDOWPLACEMENT g_wpPrev = { sizeof(g_wpPrev) };
 const char SLASH_A = 92;
 const wchar_t SLASH_W = 92;
 
-// Строгие сигнатурно-поведенческие правила (без срабатывания на легальные API игр и программ)
 const RuleVec g_rules = {
     {"NtUnmapViewOfSection", 85, L"ProcessHollowing"},
     {"CreateRemoteThread", 70, L"ProcessInjection"},
@@ -179,7 +180,7 @@ void install_tracker_thread(HWND hUnWnd, fs::path installerPath) {
     if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, buf))) watchDirs.push_back(buf);
     if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, buf))) watchDirs.push_back(buf);
 
-    std::unordered_set<std::wstring> knownItems; std::error_code ec;
+    WStrSet knownItems; std::error_code ec;
     for (const auto& d : watchDirs) {
         if (!fs::exists(d, ec)) continue;
         for (const auto& e : fs::directory_iterator(d, fs::directory_options::skip_permission_denied, ec)) knownItems.insert(e.path().wstring());
@@ -193,7 +194,8 @@ void install_tracker_thread(HWND hUnWnd, fs::path installerPath) {
     }
 
     PostMessageW(hUnWnd, WM_TRACK_LOG, 0, (LPARAM)new std::wstring(L"[Мониторинг] Отслеживаю создание папок и файлов установки..."));
-while (g_tracking && sei.hProcess != NULL) {
+
+    while (g_tracking && sei.hProcess != NULL) {
 DWORD waitRes = WaitForSingleObject(sei.hProcess, 800);
 for (const auto& d : watchDirs) {
 if (!fs::exists(d, ec)) continue;
@@ -392,9 +394,8 @@ CryptDestroyHash(hash); CryptReleaseContext(prov, 0);
 return out;
 } catch (...) { return ""; }
 }
-// Проверка только потенциально опасных расширений (убирает ложные срабатывания на игровые архивы, видео, фото)
 bool is_scannable_executable(const std::wstring& ext) {
-static const std::unordered_setstd::wstring exts = {
+static const WStrSet exts = {
 L".exe", L".dll", L".sys", L".scr", L".com", L".pif",
 L".bat", L".cmd", L".ps1", L".vbs", L".vbe", L".js", L".jse", L".wsf", L".msi", L".hta"
 };
@@ -427,7 +428,6 @@ uint64_t end = (uint64_t)sec.PointerToRawData + (uint64_t)sec.SizeOfRawData;
 if (end > maxEnd) maxEnd = end;
 }
 }
-// Оверлей учитывается только для небольших файлов (< 15 МБ), чтобы не ругаться на крупные легальные установщики
 if (maxEnd > 0 && fileSize < 15ULL * 1024 * 1024 && fileSize > maxEnd + 131072) {
 hasOverlay = true;
 res.score += 35;
@@ -451,9 +451,7 @@ overlap = (win.size() > 128) ? win.substr(win.size() - 128) : win;
 }
 double ent = 0.0;
 for (int i = 0; i < 256; ++i) if (freq[i] > 0) { double pr = (double)freq[i] / (double)fileSize; ent -= pr * std::log2(pr); }
-// Высокая энтропия сама по себе не дает тревогу — только в связке с подозрительными API
 if (isPE && ent > 7.6 && res.score >= 50) { res.score += 35; if (maxSc < 35) tag = L"Packed.Cryptor"; }
-// Повышенный порог срабатывания (130 баллов) для чистоты как у платных антивирусов
 if (res.score >= 130) {
 res.bad = true;
 res.name = (hasOverlay && isPE) ? (L"Win64/Packed." + tag + L".Gen") : (isPE ? (L"Win32/Heuristic." + tag) : (L"Script/Trojan." + tag));
