@@ -195,7 +195,6 @@ void install_tracker_thread(HWND hUnWnd, fs::path installerPath) {
         g_tracking = false;
         return;
     }
-
 PostMessageW(hUnWnd, WM_TRACK_LOG, 0, (LPARAM)new std::wstring(L"[Мониторинг] Отслеживаю создание папок и файлов установки..."));
 while (g_tracking && sei.hProcess != NULL) {
 DWORD waitRes = WaitForSingleObject(sei.hProcess, 800);
@@ -287,6 +286,7 @@ return DefWindowProcW(hwnd, m, wp, lp);
 }
 void open_uninstall_tool(HINSTANCE hInst) {
 WNDCLASSW wc = { 0 }; wc.lpfnWndProc = UninstWndProc; wc.hInstance = hInst;
+wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(101));
 wc.hbrBackground = CreateSolidBrush(RGB(24, 28, 32)); wc.hCursor = LoadCursor(0, IDC_ARROW); wc.lpszClassName = L"MDUninstWnd";
 RegisterClassW(&wc);
 HWND hUn = CreateWindowW(L"MDUninstWnd", L"Mamkin Uninstall Tool & Install Tracker", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 735, 460, hWndMain, NULL, hInst, NULL);
@@ -318,8 +318,7 @@ InvalidateRect(hwnd, NULL, FALSE);
 } else if (m == WM_LBUTTONDOWN) {
 int mx = LOWORD(lp), my = HIWORD(lp);
 for (size_t i = 0; i < g_objs.size(); ++i) {
-int dx = mx - g_objs[i].x;
-int dy = my - g_objs[i].y;
+int dx = mx - g_objs[i].x, dy = my - g_objs[i].y;
 if (dx * dx + dy * dy <= (g_objs[i].r + 8) * (g_objs[i].r + 8)) {
 if (g_objs[i].isVirus) g_score += 10; else g_lives--;
 g_objs.erase(g_objs.begin() + i); InvalidateRect(hwnd, NULL, FALSE); break;
@@ -345,6 +344,7 @@ return DefWindowProcW(hwnd, m, wp, lp);
 void open_mini_game(HINSTANCE hInst) {
 srand((unsigned int)time(NULL));
 WNDCLASSW wc = { 0 }; wc.lpfnWndProc = GameWndProc; wc.hInstance = hInst;
+wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(101));
 wc.hCursor = LoadCursor(0, IDC_CROSS); wc.lpszClassName = L"MDGameWnd";
 RegisterClassW(&wc);
 HWND hGm = CreateWindowW(L"MDGameWnd", L"Мини-игра: Охота на трояны", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 580, 420, hWndMain, NULL, hInst, NULL);
@@ -629,7 +629,7 @@ g_selfExe = exePath; g_quarDir = g_selfExe.parent_path() / "Quarantine";
 g_db.insert("275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f");
 std::ifstream dbFile("bases.db"); std::string line;
 while (std::getline(dbFile, line)) if (line.size() == 64) g_db.insert(line);
-WNDCLASSW wc = { 0, WndProc, 0, 0, hInst, LoadIcon(0, IDI_SHIELD), LoadCursor(0, IDC_ARROW), CreateSolidBrush(RGB(24, 28, 32)), 0, L"MDGUI9" };
+WNDCLASSW wc = { 0, WndProc, 0, 0, hInst, LoadIconW(hInst, MAKEINTRESOURCEW(101)), LoadCursor(0, IDC_ARROW), CreateSolidBrush(RGB(24, 28, 32)), 0, L"MDGUI9" };
 RegisterClassW(&wc);
 hWndMain = CreateWindowW(L"MDGUI9", L"Mamkin Defender v9.1 — Cyber Security & Tools", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 880, 550, 0, 0, hInst, 0);
 ShowWindow(hWndMain, show);
