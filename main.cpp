@@ -261,10 +261,15 @@ load_installed_apps(hUnList);
 } else if (id == ID_UN_RUN && sel >= 0 && sel < (int)g_apps.size()) {
 if (g_apps[sel].uninstallCmd.empty()) MessageBoxW(hwnd, L"Нет штатного деинсталлятора. Нажмите «Принудительно».", L"Uninstall Tool", MB_OK | MB_ICONINFORMATION);
 else {
-STARTUPINFOW si = { sizeof(si) }; PROCESS_INFORMATION pi = { 0 };
+STARTUPINFOW startInfo = { sizeof(startInfo) };
+PROCESS_INFORMATION procInfo = { 0 };
 std::wstring cmd = g_apps[sel].uninstallCmd;
-if (CreateProcessW(NULL, cmd.data(), NULL, NULL, FALSE, 0, NULL, NULL, &si, π)) { CloseHandle(pi.hProcess); CloseHandle(pi.hThread); }
-else ShellExecuteW(hwnd, L"open", g_apps[sel].uninstallCmd.c_str(), NULL, NULL, SW_SHOWNORMAL);
+if (CreateProcessW(NULL, cmd.data(), NULL, NULL, FALSE, 0, NULL, NULL, &startInfo, &procInfo)) {
+CloseHandle(procInfo.hProcess);
+CloseHandle(procInfo.hThread);
+} else {
+ShellExecuteW(hwnd, L"open", g_apps[sel].uninstallCmd.c_str(), NULL, NULL, SW_SHOWNORMAL);
+}
 }
 } else if (id == ID_UN_FORCE && sel >= 0 && sel < (int)g_apps.size()) {
 std::wstring ask = L"Удалить запись о «" + g_apps[sel].name + L"» из реестра и очистить папку?";
@@ -313,7 +318,8 @@ InvalidateRect(hwnd, NULL, FALSE);
 } else if (m == WM_LBUTTONDOWN) {
 int mx = LOWORD(lp), my = HIWORD(lp);
 for (size_t i = 0; i < g_objs.size(); ++i) {
-int dx = mx - g_objs[i].x, dy = my - g_objs[i].y;
+int dx = mx - g_objs[i].x;
+int dy = my - g_objs[i].y;
 if (dx * dx + dy * dy <= (g_objs[i].r + 8) * (g_objs[i].r + 8)) {
 if (g_objs[i].isVirus) g_score += 10; else g_lives--;
 g_objs.erase(g_objs.begin() + i); InvalidateRect(hwnd, NULL, FALSE); break;
