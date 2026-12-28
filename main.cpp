@@ -1,5 +1,9 @@
+#ifndef UNICODE
 #define UNICODE
+#endif
+#ifndef _UNICODE
 #define _UNICODE
+#endif
 #include <windows.h>
 #include <commctrl.h>
 #include <shlobj.h>
@@ -17,6 +21,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <algorithm>
 
 namespace fs = std::filesystem;
@@ -232,18 +237,22 @@ Verdict analyze_deep(const fs::path& p, bool fastMode) {
             ByteVec hdr(4096, 0);
             f.read(hdr.data(), std::min<uint64_t>(fileSize, 4096));
             f.clear(); f.seekg(0, std::ios::beg);
-            auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(hdr.data());
-            if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0 && (size_t)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS32) < hdr.size()) {
-
-if (reinterpret_cast<uint32_t>(hdr.data() + dos->e_lfanew) == IMAGE_NT_SIGNATURE) {
+            IMAGE_DOS_HEADER dos = { 0 };
+            std::memcpy(&dos, hdr.data(), sizeof(dos));
+if (dos.e_magic == IMAGE_DOS_SIGNATURE && dos.e_lfanew > 0 && (size_t)dos.e_lfanew + sizeof(IMAGE_NT_HEADERS32) < hdr.size()) {
+uint32_t peSig = 0;
+std::memcpy(&peSig, hdr.data() + dos.e_lfanew, sizeof(peSig));
+if (peSig == IMAGE_NT_SIGNATURE) {
 isPE = true;
-auto* fh = reinterpret_cast<IMAGE_FILE_HEADER*>(hdr.data() + dos->e_lfanew + 4);
-size_t secOff = dos->e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + fh->SizeOfOptionalHeader;
+IMAGE_FILE_HEADER fh = { 0 };
+std::memcpy(&fh, hdr.data() + dos.e_lfanew + 4, sizeof(fh));
+size_t secOff = dos.e_lfanew + 4 + sizeof(IMAGE_FILE_HEADER) + fh.SizeOfOptionalHeader;
 uint64_t maxEnd = 0;
-for (WORD i = 0; i < fh->NumberOfSections; ++i) {
+for (WORD i = 0; i < fh.NumberOfSections; ++i) {
 if (secOff + (i + 1) * sizeof(IMAGE_SECTION_HEADER) <= hdr.size()) {
-auto* sec = reinterpret_cast<IMAGE_SECTION_HEADER*>(hdr.data() + secOff + i * sizeof(IMAGE_SECTION_HEADER));
-uint64_t end = (uint64_t)sec->PointerToRawData + (uint64_t)sec->SizeOfRawData;
+IMAGE_SECTION_HEADER sec = { 0 };
+std::memcpy(&sec, hdr.data() + secOff + i * sizeof(IMAGE_SECTION_HEADER), sizeof(sec));
+uint64_t end = (uint64_t)sec.PointerToRawData + (uint64_t)sec.SizeOfRawData;
 if (end > maxEnd) maxEnd = end;
 }
 }
@@ -320,7 +329,6 @@ PostMessageW(hWndMain, WM_ALERT, 0, (LPARAM)new std::wstring(L"[" + v.name + L" 
 }
 } catch (...) {}
 };
-// Безопасный нерекурсивный обход папок (не падает на системных ссылках и правах доступа)
 auto scan_dir_safe = [&](const fs::path& rootDir) {
 if (!fs::exists(rootDir, ec)) return;
 PathVec stack;
@@ -331,7 +339,7 @@ stack.pop_back();
 try {
 DWORD attrs = GetFileAttributesW(current.c_str());
 if (attrs == INVALID_FILE_ATTRIBUTES) continue;
-if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) continue; // Пропускаем символические ссылки/ловушки Windows
+if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) continue;
 if (is_system_trap_dir(current)) continue;
 for (fs::directory_iterator it(current, fs::directory_options::skip_permission_denied, ec);
 !ec && it != fs::directory_iterator(); it.increment(ec)) {
