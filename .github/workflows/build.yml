@@ -6,9 +6,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Compile C++ GUI
-        run: g++ -std=c++17 -O2 -mwindows -municode main.cpp -o Mamkin-Defender-v7.exe -ladvapi32 -lshell32 -lole32 -luuid -lcomctl32 -lgdi32 -lwintrust -static
+        run: g++ -std=c++17 -O2 -mwindows -municode main.cpp -o Mamkin-Defender-v8.exe -ladvapi32 -lshell32 -lole32 -luuid -lcomctl32 -lgdi32 -lwintrust -static
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
-          name: Mamkin-Defender-v7-Windows
-          path: Mamkin-Defender-v7.exe
+          name: Mamkin-Defender-v8-Windows
+          path: Mamkin-Defender-v8.exe
