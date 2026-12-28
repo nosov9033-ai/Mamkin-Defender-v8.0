@@ -8,9 +8,9 @@ jobs:
       - name: Compile C++ GUI with Icon
         run: |
           windres resource.rc -O coff -o resource.o
-          g++ -std=c++17 -O2 -mwindows -municode main.cpp resource.o -o Mamkin-Defender-v9.exe -ladvapi32 -lshell32 -lole32 -luuid -lcomctl32 -lgdi32 -lwintrust -static
+          g++ -std=c++17 -O2 -mwindows -municode main.cpp resource.o -o Mamkin-Defender-v10.exe -ladvapi32 -lshell32 -lole32 -luuid -lcomctl32 -lgdi32 -lwintrust -static
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
-          name: Mamkin-Defender-v9-Windows
-          path: Mamkin-Defender-v9.exe
+          name: Mamkin-Defender-v10-Windows
+          path: Mamkin-Defender-v10.exe
